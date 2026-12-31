@@ -1,0 +1,599 @@
+/// Zero-allocation SIMD streaming parser (`FstabLineIter`, `FsEntryView`,
+/// `MountOptionIter`, `MountOptionView`) for Linux/Unix `/etc/fstab` (`fstab(5)`).
+///
+/// Key properties:
+/// - Every iterator and view struct is `@derive(Copy)` and allocates **0 heap bytes**
+///   (`@budget(max_heap_allocs: 0)` proven in the Blood BIR VM).
+/// - Uses SIMD `std.bytes.find_byte`, `std.bytes.find_byte2`, `std.bytes.find_byte3`,
+///   and `std.bytes.find_stop_nibble` to scan line boundaries, fields, options, and escapes
+///   in a single pass.
+/// - Emits `spec_has_escape`, `mountpoint_has_escape`, and `options_has_escape` flags so
+///   callers can zero-copy borrow unescaped slices without calling [[unescape_field_into]].
+namespace fstab_table
+
+// ---------------------------------------------------------------------------
+// SIMD Nibble Lookup Table for `MountOptionIter`
+//
+// Stops on:
+// - `"` (0x22), `'` (0x27), `,` (0x2C): hi=2, lo in {2, 7, 12} -> bit 0x01
+// - `=` (0x3D):                         hi=3, lo=13            -> bit 0x02
+// - `\` (0x5C):                         hi=5, lo=12            -> bit 0x04
+// Disjoint by high nibble -> 0 false positives.
+// ---------------------------------------------------------------------------
+
+const OPT_STOP_LO: [u8; 16] = [
+    0x00u8, 0x00u8, 0x01u8, 0x00u8,
+    0x00u8, 0x00u8, 0x00u8, 0x01u8,
+    0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    0x05u8, 0x02u8, 0x00u8, 0x00u8,
+]
+
+const OPT_STOP_HI: [u8; 16] = [
+    0x00u8, 0x00u8, 0x01u8, 0x02u8,
+    0x00u8, 0x04u8, 0x00u8, 0x00u8,
+    0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    0x00u8, 0x00u8, 0x00u8, 0x00u8,
+]
+
+/// Return `true` when `b` is an `fstab(5)` horizontal field separator (`' '` or `'\t'`).
+@inline(always)
+priv fn is_fstab_ws(b: u8) -> bool {
+    b == 0x20u8 || b == 0x09u8
+}
+
+/// Skip `' '` and `'\t'` bytes starting at `p` within `[p, end)`.
+@inline(always)
+priv fn skip_ws(data: [u8], start: u64, end: u64) -> u64 {
+    let p: u64 = start
+    while p < end && is_fstab_ws(data[p]) {
+        p += 1u64
+    }
+    p
+}
+
+/// Scan one whitespace-delimited field starting at non-whitespace `start` within `[start, end)`.
+/// Uses SIMD `std.bytes.find_byte3` to simultaneously detect field end and `\` escapes.
+@inline
+priv fn scan_field(data: [u8], start: u64, end: u64) -> (Range, bool) {
+    let p: u64 = start
+    let has_esc: bool = false
+    while p < end {
+        let q: u64 = std.bytes.find_byte3(data, p, end, 0x20u8, 0x09u8, 0x5Cu8)
+        if q >= end {
+            return (Range.new(start, end), has_esc)
+        }
+        if data[q] == 0x5Cu8 {
+            has_esc = true
+            p = q + 1u64
+        } else {
+            return (Range.new(start, q), has_esc)
+        }
+    }
+    (Range.new(start, end), has_esc)
+}
+
+/// Parse a non-empty ASCII decimal `u16` from `data[r.start..r.end]` with zero allocations.
+@inline
+priv fn parse_u16_range(data: [u8], r: Range) -> Option<u16> {
+    if r.is_empty() {
+        return .None
+    }
+    let acc: u64 = 0u64
+    let i: u64 = r.start
+    while i < r.end {
+        let b: u8 = data[i]
+        if b < 0x30u8 || b > 0x39u8 {
+            return .None
+        }
+        acc = (acc * 10u64) + (b - 0x30u8).to_u64()
+        if acc > 65535u64 {
+            return .None
+        }
+        i += 1u64
+    }
+    .Some(acc.to_u16())
+}
+
+/// Check if a mountpoint field is syntactically valid under `require_absolute_mountpoint`:
+/// starts with `/` (or octal `\057`), or equals `none` or `swap`.
+@inline
+priv fn is_valid_mountpoint_raw(data: [u8], r: Range) -> bool {
+    let len: u64 = r.len()
+    if len == 0u64 {
+        return false
+    }
+    let s: [u8] = data[r.start..r.end]
+    if s[0u64] == 0x2Fu8 {
+        return true
+    }
+    if len >= 4u64 && s[0u64] == 0x5Cu8 && s[1u64] == 0x30u8 && s[2u64] == 0x35u8 && s[3u64] == 0x37u8 {
+        return true
+    }
+    std.bytes.eq(s, "none") || std.bytes.eq(s, "swap")
+}
+
+/// Zero-allocation view over a single comma-separated mount option in field 4 (`fs_mntops`).
+@derive(Copy, Eq, Show)
+pub struct MountOptionView {
+    /// Byte range of the full option token (e.g., `size=16G` or `context="a,b"`).
+    pub raw: Range
+    /// Byte range of the option key/name (before `=`, or the whole token for a flag).
+    pub key: Range
+    /// Byte range of the option value (after `=`, with surrounding matching quotes stripped).
+    pub value: Range
+    /// `true` if `=` was present (`KeyValue`), `false` if this is a `Flag`.
+    pub has_value: bool
+    /// `true` if matching surrounding `"..."` or `'...'` quotes were stripped from `value`.
+    pub quoted_value: bool
+    /// `true` if the raw token contains a backslash `\` (may contain octal escapes).
+    pub has_escape: bool
+}
+
+/// Borrow the full raw option slice from `data`.
+@inline(always)
+pub fn MountOptionView.raw_slice(v: MountOptionView, data: [u8]) -> [u8] from { data } {
+    v.raw.slice(data)
+}
+
+/// Borrow the option key/name slice from `data`.
+@inline(always)
+pub fn MountOptionView.key_slice(v: MountOptionView, data: [u8]) -> [u8] from { data } {
+    v.key.slice(data)
+}
+
+/// Borrow the option value slice from `data` (empty when `has_value` is `false`).
+@inline(always)
+pub fn MountOptionView.value_slice(v: MountOptionView, data: [u8]) -> [u8] from { data } {
+    v.value.slice(data)
+}
+
+/// Zero-allocation `@derive(Copy)` streaming iterator over comma-separated mount options.
+/// Respects single- and double-quoted values containing commas (`context="a,b",noatime`).
+@derive(Copy, Eq, Show)
+pub struct MountOptionIter {
+    pub pos: u64
+    pub end: u64
+    pub finished: bool
+}
+
+/// Construct a [[MountOptionIter]] spanning `options_range`.
+@inline(always)
+pub fn MountOptionIter.new(options_range: Range) -> MountOptionIter {
+    MountOptionIter {
+        pos: options_range.start,
+        end: options_range.end,
+        finished: options_range.is_empty(),
+    }
+}
+
+/// Advance to the next [[MountOptionView]] in `data`.
+pub fn MountOptionIter.next(mut it: MountOptionIter, data: [u8]) -> Option<MountOptionView> {
+    if it.finished {
+        return .None
+    }
+    let start: u64 = it.pos
+    let end: u64 = it.end
+    let p: u64 = start
+    let eq_pos: u64 = end
+    let has_eq: bool = false
+    let has_esc: bool = false
+    let quote: u8 = 0u8
+    let tok_end: u64 = end
+    let hit_comma: bool = false
+
+    while p < end {
+        if quote == 0u8 {
+            let q: u64 = std.bytes.find_stop_nibble(data, p, end, OPT_STOP_LO, OPT_STOP_HI)
+            if q >= end {
+                tok_end = end
+                break
+            }
+            let b: u8 = data[q]
+            if b == 0x2Cu8 {
+                // ','
+                tok_end = q
+                hit_comma = true
+                break
+            } else if b == 0x3Du8 {
+                // '='
+                if !has_eq {
+                    has_eq = true
+                    eq_pos = q
+                }
+                p = q + 1u64
+            } else if b == 0x5Cu8 {
+                // '\'
+                has_esc = true
+                p = q + 1u64
+            } else {
+                // '"' or '\''
+                quote = b
+                p = q + 1u64
+            }
+        } else {
+            let q: u64 = std.bytes.find_byte2(data, p, end, quote, 0x5Cu8)
+            if q >= end {
+                tok_end = end
+                break
+            }
+            if data[q] == 0x5Cu8 {
+                has_esc = true
+                p = q + 1u64
+            } else {
+                quote = 0u8
+                p = q + 1u64
+            }
+        }
+    }
+
+    if hit_comma {
+        it.pos = tok_end + 1u64
+    } else {
+        it.pos = end
+        it.finished = true
+    }
+
+    let raw: Range = Range.new(start, tok_end)
+    if !has_eq {
+        return .Some(MountOptionView {
+            raw: raw,
+            key: raw,
+            value: Range.empty(tok_end),
+            has_value: false,
+            quoted_value: false,
+            has_escape: has_esc,
+        })
+    }
+
+    let key: Range = Range.new(start, eq_pos)
+    let vs: u64 = eq_pos + 1u64
+    let ve: u64 = tok_end
+    let quoted: bool = false
+    if ve >= vs + 2u64 {
+        let first: u8 = data[vs]
+        let last: u8 = data[ve - 1u64]
+        if (first == 0x22u8 && last == 0x22u8) || (first == 0x27u8 && last == 0x27u8) {
+            vs += 1u64
+            ve -= 1u64
+            quoted = true
+        }
+    }
+
+    .Some(MountOptionView {
+        raw: raw,
+        key: key,
+        value: Range.new(vs, ve),
+        has_value: true,
+        quoted_value: quoted,
+        has_escape: has_esc,
+    })
+}
+
+/// Zero-allocation view over a parsed `/etc/fstab` entry line.
+@derive(Eq, Show)
+pub struct FsEntryView {
+    /// 1-based physical line number.
+    pub line: u64
+    /// Raw line range (excluding trailing `\r\n` or `\n`).
+    pub raw_line: Range
+    /// Field 1 (`fs_spec`) byte range.
+    pub spec: Range
+    /// Field 2 (`fs_file` / mountpoint) byte range.
+    pub mountpoint: Range
+    /// Field 3 (`fs_vfstype`) byte range.
+    pub vfs_type: Range
+    /// Field 4 (`fs_mntops`) byte range (empty if omitted under `allow_optional_options`).
+    pub options: Range
+    /// Field 5 (`fs_freq`), defaulting to `0` when omitted.
+    pub dump_freq: u16
+    /// Field 6 (`fs_passno`), defaulting to `0` when omitted.
+    pub passno: u16
+    /// `true` if `spec` contains a backslash escape.
+    pub spec_has_escape: bool
+    /// `true` if `mountpoint` contains a backslash escape.
+    pub mountpoint_has_escape: bool
+    /// `true` if `options` contains a backslash escape.
+    pub options_has_escape: bool
+    /// `true` if field 5 (`fs_freq`) was explicitly present on the line.
+    pub has_freq: bool
+    /// `true` if field 6 (`fs_passno`) was explicitly present on the line.
+    pub has_passno: bool
+}
+
+/// Borrow raw field 1 (`fs_spec`) bytes from `data`.
+@inline(always)
+pub fn FsEntryView.spec_slice(e: FsEntryView, data: [u8]) -> [u8] from { data } {
+    e.spec.slice(data)
+}
+
+/// Borrow raw field 2 (`fs_file` / mountpoint) bytes from `data`.
+@inline(always)
+pub fn FsEntryView.mountpoint_slice(e: FsEntryView, data: [u8]) -> [u8] from { data } {
+    e.mountpoint.slice(data)
+}
+
+/// Borrow raw field 3 (`fs_vfstype`) bytes from `data`.
+@inline(always)
+pub fn FsEntryView.vfs_type_slice(e: FsEntryView, data: [u8]) -> [u8] from { data } {
+    e.vfs_type.slice(data)
+}
+
+/// Borrow raw field 4 (`fs_mntops`) bytes from `data`.
+@inline(always)
+pub fn FsEntryView.options_slice(e: FsEntryView, data: [u8]) -> [u8] from { data } {
+    e.options.slice(data)
+}
+
+/// Borrow the full raw entry line (without EOL) from `data`.
+@inline(always)
+pub fn FsEntryView.raw_line_slice(e: FsEntryView, data: [u8]) -> [u8] from { data } {
+    e.raw_line.slice(data)
+}
+
+/// Return a zero-allocation [[MountOptionIter]] over field 4 (`fs_mntops`).
+@inline(always)
+pub fn FsEntryView.options_iter(e: FsEntryView) -> MountOptionIter {
+    MountOptionIter.new(e.options)
+}
+
+/// Zero-allocation classification of `e.spec` into [[FsSpecKind]].
+@inline
+pub fn FsEntryView.spec_kind(e: FsEntryView, data: [u8]) -> FsSpecKind {
+    classify_spec_bytes(e.spec.slice(data))
+}
+
+/// Zero-allocation line event yielded by [[FstabLineIter]].
+@derive(Eq, Show)
+pub enum RawFstabLine {
+    /// Blank or whitespace-only line.
+    Blank { pub raw: Range, pub line: u64 }
+    /// `#` comment line (`raw` is full line without EOL; `text` starts after `#`).
+    Comment { pub raw: Range, pub text: Range, pub line: u64 }
+    /// Parsed `/etc/fstab` entry line.
+    Entry { pub entry: FsEntryView }
+}
+
+/// Zero-allocation `@derive(Copy)` streaming cursor over an `/etc/fstab` byte slice.
+@derive(Copy, Eq, Show)
+pub struct FstabLineIter {
+    pub pos: u64
+    pub line_no: u64
+    pub opts: ParseOptions
+}
+
+/// Construct an [[FstabLineIter]] with standard `fstab(5)` defaults (`ParseOptions.default()`).
+@inline
+pub fn FstabLineIter.new() -> FstabLineIter {
+    FstabLineIter {
+        pos: 0u64,
+        line_no: 1u64,
+        opts: ParseOptions.default(),
+    }
+}
+
+/// Construct an [[FstabLineIter]] with explicit [[ParseOptions]].
+@inline
+pub fn FstabLineIter.with_options(opts: ParseOptions) -> FstabLineIter {
+    FstabLineIter {
+        pos: 0u64,
+        line_no: 1u64,
+        opts: opts,
+    }
+}
+
+/// Validate mount options syntax when `strict_options` is enabled (zero allocations).
+priv fn validate_options_strict(data: [u8], opts_range: Range, line: u64, line_start: u64) fails { FstabError } {
+    if opts_range.is_empty() {
+        return
+    }
+    let oit: MountOptionIter = MountOptionIter.new(opts_range)
+    loop {
+        let .Some(opt) = oit.next(data) else { break }
+        if opt.key.is_empty() {
+            fail .InvalidOption {
+                line: line,
+                col: (opt.raw.start - line_start) + 1u64,
+            }
+        }
+    }
+}
+
+/// Parse one non-blank, non-comment line slice `[p, line_end)` into an [[FsEntryView]].
+priv fn parse_entry_view(
+    data: [u8],
+    line_start: u64,
+    first_non_ws: u64,
+    line_end: u64,
+    line: u64,
+    opts: ParseOptions,
+) -> FsEntryView fails { FstabError } {
+    // Field 1: fs_spec (required)
+    let (spec_r, spec_esc): (Range, bool) = scan_field(data, first_non_ws, line_end)
+    if spec_r.is_empty() {
+        fail .MissingSpec { line: line, col: (first_non_ws - line_start) + 1u64 }
+    }
+
+    // Field 2: fs_file / mountpoint (required)
+    let p2: u64 = skip_ws(data, spec_r.end, line_end)
+    if p2 >= line_end {
+        fail .MissingMountPoint { line: line, col: (p2 - line_start) + 1u64 }
+    }
+    let (mp_r, mp_esc): (Range, bool) = scan_field(data, p2, line_end)
+    if opts.require_absolute_mountpoint && !is_valid_mountpoint_raw(data, mp_r) {
+        fail .InvalidMountPoint { line: line, col: (mp_r.start - line_start) + 1u64 }
+    }
+
+    // Field 3: fs_vfstype (required)
+    let p3: u64 = skip_ws(data, mp_r.end, line_end)
+    if p3 >= line_end {
+        fail .MissingVfsType { line: line, col: (p3 - line_start) + 1u64 }
+    }
+    let (vfs_r, _): (Range, bool) = scan_field(data, p3, line_end)
+
+    // Field 4: fs_mntops
+    let p4: u64 = skip_ws(data, vfs_r.end, line_end)
+    let opts_r: Range = Range.empty(p4)
+    let opts_esc: bool = false
+    if p4 >= line_end {
+        if !opts.allow_optional_options {
+            fail .MissingMountOptions { line: line, col: (p4 - line_start) + 1u64 }
+        }
+        return FsEntryView {
+            line: line,
+            raw_line: Range.new(line_start, line_end),
+            spec: spec_r,
+            mountpoint: mp_r,
+            vfs_type: vfs_r,
+            options: opts_r,
+            dump_freq: 0u16,
+            passno: 0u16,
+            spec_has_escape: spec_esc,
+            mountpoint_has_escape: mp_esc,
+            options_has_escape: false,
+            has_freq: false,
+            has_passno: false,
+        }
+    }
+    let (scanned_opts, scanned_opts_esc): (Range, bool) = scan_field(data, p4, line_end)
+    opts_r = scanned_opts
+    opts_esc = scanned_opts_esc
+    if opts.strict_options {
+        validate_options_strict(data, opts_r, line, line_start)?
+    }
+
+    // Field 5: fs_freq (optional per fstab(5), defaults to 0)
+    let p5: u64 = skip_ws(data, opts_r.end, line_end)
+    let dump_freq: u16 = 0u16
+    let has_freq: bool = false
+    let p6_start: u64 = line_end
+    if p5 >= line_end {
+        if !opts.allow_optional_freq_passno {
+            fail .InvalidDumpFreq { line: line, col: (p5 - line_start) + 1u64 }
+        }
+    } else {
+        let (freq_r, _): (Range, bool) = scan_field(data, p5, line_end)
+        let .Some(fv) = parse_u16_range(data, freq_r) else {
+            fail .InvalidDumpFreq { line: line, col: (freq_r.start - line_start) + 1u64 }
+        }
+        dump_freq = fv
+        has_freq = true
+        p6_start = freq_r.end
+    }
+
+    // Field 6: fs_passno (optional per fstab(5), defaults to 0)
+    let passno: u16 = 0u16
+    let has_passno: bool = false
+    let after_p6: u64 = line_end
+    if has_freq {
+        let p6: u64 = skip_ws(data, p6_start, line_end)
+        if p6 >= line_end {
+            if !opts.allow_optional_freq_passno {
+                fail .InvalidPassNo { line: line, col: (p6 - line_start) + 1u64 }
+            }
+        } else {
+            let (pass_r, _): (Range, bool) = scan_field(data, p6, line_end)
+            let .Some(pv) = parse_u16_range(data, pass_r) else {
+                fail .InvalidPassNo { line: line, col: (pass_r.start - line_start) + 1u64 }
+            }
+            passno = pv
+            has_passno = true
+            after_p6 = pass_r.end
+        }
+    }
+
+    if opts.reject_trailing_fields && has_passno {
+        let p7: u64 = skip_ws(data, after_p6, line_end)
+        if p7 < line_end {
+            fail .TrailingFields { line: line, col: (p7 - line_start) + 1u64 }
+        }
+    }
+
+    FsEntryView {
+        line: line,
+        raw_line: Range.new(line_start, line_end),
+        spec: spec_r,
+        mountpoint: mp_r,
+        vfs_type: vfs_r,
+        options: opts_r,
+        dump_freq: dump_freq,
+        passno: passno,
+        spec_has_escape: spec_esc,
+        mountpoint_has_escape: mp_esc,
+        options_has_escape: opts_esc,
+        has_freq: has_freq,
+        has_passno: has_passno,
+    }
+}
+
+/// Advance the cursor to the next physical line (`Blank`, `Comment`, or `Entry`) in `data`.
+pub fn FstabLineIter.next(mut it: FstabLineIter, data: [u8]) -> Option<RawFstabLine> fails { FstabError } {
+    let n: u64 = data.len()
+    if it.pos >= n {
+        return .None
+    }
+
+    let line_start: u64 = it.pos
+    let cur_line: u64 = it.line_no
+    let nl: u64 = std.bytes.find_byte(data, line_start, n, 0x0Au8)
+    let line_end: u64 = if nl > line_start && data[nl - 1u64] == 0x0Du8 {
+        nl - 1u64
+    } else {
+        nl
+    }
+    it.pos = if nl < n { nl + 1u64 } else { n }
+    it.line_no = cur_line + 1u64
+
+    if it.opts.validate_utf8 && !std.bytes.is_valid_utf8_range(data, line_start, line_end) {
+        fail .InvalidUtf8 { line: cur_line, col: 1u64 }
+    }
+
+    let p: u64 = skip_ws(data, line_start, line_end)
+    if p >= line_end {
+        return .Some(.Blank {
+            raw: Range.new(line_start, line_end),
+            line: cur_line,
+        })
+    }
+
+    if data[p] == 0x23u8 {
+        // '#' comment line
+        return .Some(.Comment {
+            raw: Range.new(line_start, line_end),
+            text: Range.new(p + 1u64, line_end),
+            line: cur_line,
+        })
+    }
+
+    let view: FsEntryView = parse_entry_view(data, line_start, p, line_end, cur_line, it.opts)?
+    .Some(.Entry { entry: view })
+}
+
+/// Fast-path streaming helper: skip blank and `#` comment lines and yield only [[FsEntryView]] items.
+pub fn FstabLineIter.next_entry(mut it: FstabLineIter, data: [u8]) -> Option<FsEntryView> fails { FstabError } {
+    let n: u64 = data.len()
+    while it.pos < n {
+        let line_start: u64 = it.pos
+        let cur_line: u64 = it.line_no
+        let nl: u64 = std.bytes.find_byte(data, line_start, n, 0x0Au8)
+        let line_end: u64 = if nl > line_start && data[nl - 1u64] == 0x0Du8 {
+            nl - 1u64
+        } else {
+            nl
+        }
+        it.pos = if nl < n { nl + 1u64 } else { n }
+        it.line_no = cur_line + 1u64
+
+        if it.opts.validate_utf8 && !std.bytes.is_valid_utf8_range(data, line_start, line_end) {
+            fail .InvalidUtf8 { line: cur_line, col: 1u64 }
+        }
+
+        let p: u64 = skip_ws(data, line_start, line_end)
+        if p >= line_end || data[p] == 0x23u8 {
+            continue
+        }
+
+        let view: FsEntryView = parse_entry_view(data, line_start, p, line_end, cur_line, it.opts)?
+        return .Some(view)
+    }
+    .None
+}

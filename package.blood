@@ -1,0 +1,13 @@
+/// Pure Blood zero-allocation codec for the standard Linux/Unix `/etc/fstab` (`fstab(5)`)
+/// filesystem table format (all 6 fields, `UUID=`/`LABEL=`/`PARTUUID=`/`PARTLABEL=`/`ID=`/
+/// `PATH=`/device/NFS/CIFS/pseudofs specifiers, octal escapes `\040`/`\011`/`\012`/`\134`/
+/// `\NNN`, `#` comments & blank lines preserved for lossless editing, semantic validation,
+/// zero-alloc streaming iterators, and canonical writer).
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "fstab_table"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

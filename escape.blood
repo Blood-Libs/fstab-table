@@ -1,0 +1,292 @@
+/// Zero-allocation `fstab(5)` / `getmntent(3)` octal escaping and unescaping.
+///
+/// Implements the standard Linux `fstab(5)` field escape scheme:
+/// - `\040` -> `' '` (space, 0x20)
+/// - `\011` -> `'\t'` (horizontal tab, 0x09)
+/// - `\012` -> `'\n'` (newline, 0x0A)
+/// - `\134` -> `'\\'` (backslash, 0x5C)
+/// - `\\`   -> `'\\'` (literal backslash, matching glibc `decode_name()` / `libmount`)
+/// - `\NNN` -> arbitrary 3-digit octal byte (`0..=7`, low 8 bits matching glibc truncation)
+///
+/// All `*_into` routines use SIMD scanners (`std.bytes.find_byte`, `std.bytes.find_stop_nibble`)
+/// and execute with **0 heap allocations** (`@budget(max_heap_allocs: 0)`).
+namespace fstab_table
+
+// ---------------------------------------------------------------------------
+// SIMD Nibble Lookup Table for `needs_fstab_escape` / `escape_field_into`
+//
+// Stops on:
+// - `\t` (0x09), `\n` (0x0A): hi=0, lo in {9, 10} -> bit 0x01
+// - `' '` (0x20):             hi=2, lo=0          -> bit 0x02
+// - `\`  (0x5C):              hi=5, lo=12         -> bit 0x04
+// Disjoint by high nibble -> 0 false positives.
+// ---------------------------------------------------------------------------
+
+const ESCAPE_STOP_LO: [u8; 16] = [
+    0x02u8, 0x00u8, 0x00u8, 0x00u8,
+    0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    0x00u8, 0x01u8, 0x01u8, 0x00u8,
+    0x04u8, 0x00u8, 0x00u8, 0x00u8,
+]
+
+const ESCAPE_STOP_HI: [u8; 16] = [
+    0x01u8, 0x00u8, 0x02u8, 0x00u8,
+    0x00u8, 0x04u8, 0x00u8, 0x00u8,
+    0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    0x00u8, 0x00u8, 0x00u8, 0x00u8,
+]
+
+/// Return `true` when `b` is an ASCII octal digit `'0'..='7'`.
+@inline(always)
+priv fn is_octal_digit(b: u8) -> bool {
+    b >= 0x30u8 && b <= 0x37u8
+}
+
+/// Copy `count` bytes from `src[src_off..src_off + count]` into `dst[dst_off..dst_off + count]`.
+@inline(always)
+priv fn copy_bytes(src: [u8], src_off: u64, mut dst: [u8], dst_off: u64, count: u64) {
+    let i: u64 = 0u64
+    while i < count {
+        dst[dst_off + i] = src[src_off + i]
+        i += 1u64
+    }
+}
+
+/// Fast SIMD check: return `true` if `src` contains a backslash (`\`) that may introduce
+/// an `fstab(5)` octal or backslash escape.
+@inline
+pub fn has_fstab_escape(src: [u8]) -> bool {
+    let n: u64 = src.len()
+    std.bytes.find_byte(src, 0u64, n, 0x5Cu8) < n
+}
+
+/// Fast SIMD check: return `true` if `src` contains any byte requiring escaping in an
+/// `fstab(5)` field (`' '`, `'\t'`, `'\n'`, `'\\'`).
+@inline
+pub fn needs_fstab_escape(src: [u8]) -> bool {
+    let n: u64 = src.len()
+    std.bytes.find_stop_nibble(src, 0u64, n, ESCAPE_STOP_LO, ESCAPE_STOP_HI) < n
+}
+
+/// Zero-allocation unescape of an `fstab(5)` field from `src` into `dst`.
+///
+/// Decodes `\040` (`' '`), `\011` (`'\t'`), `\012` (`'\n'`), `\134` (`'\\'`), generic
+/// 3-digit octal `\NNN`, and `\\` (`'\\'`). Unrecognized escapes and a lone trailing `\`
+/// are preserved verbatim, matching glibc `decode_name()`.
+///
+/// Uses SIMD `std.bytes.find_byte` to bulk-copy unescaped runs directly.
+/// Returns the number of bytes written to `dst`.
+pub fn unescape_field_into(src: [u8], mut dst: [u8]) -> u64 fails { FstabError } {
+    let n: u64 = src.len()
+    let cap: u64 = dst.len()
+    let first_bs: u64 = std.bytes.find_byte(src, 0u64, n, 0x5Cu8)
+    if first_bs == n {
+        if n > cap {
+            fail .BufferTooSmall { needed: n, capacity: cap }
+        }
+        copy_bytes(src, 0u64, mut dst, 0u64, n)
+        return n
+    }
+
+    let pos: u64 = 0u64
+    let out: u64 = 0u64
+    let next_bs: u64 = first_bs
+
+    while pos < n {
+        if next_bs > pos {
+            let chunk: u64 = next_bs - pos
+            if out + chunk > cap {
+                fail .BufferTooSmall { needed: out + chunk, capacity: cap }
+            }
+            copy_bytes(src, pos, mut dst, out, chunk)
+            out += chunk
+            pos = next_bs
+        }
+        if pos >= n {
+            break
+        }
+
+        // `src[pos] == '\\'` (0x5C)
+        if pos + 3u64 < n
+            && is_octal_digit(src[pos + 1u64])
+            && is_octal_digit(src[pos + 2u64])
+            && is_octal_digit(src[pos + 3u64])
+        {
+            if out + 1u64 > cap {
+                fail .BufferTooSmall { needed: out + 1u64, capacity: cap }
+            }
+            let d1: u32 = (src[pos + 1u64] - 0x30u8).to_u32()
+            let d2: u32 = (src[pos + 2u64] - 0x30u8).to_u32()
+            let d3: u32 = (src[pos + 3u64] - 0x30u8).to_u32()
+            let raw_val: u32 = (d1 * 64u32) + (d2 * 8u32) + d3
+            dst[out] = (raw_val & 0xFFu32).to_u8()
+            out += 1u64
+            pos += 4u64
+        } else if pos + 1u64 < n && src[pos + 1u64] == 0x5Cu8 {
+            if out + 1u64 > cap {
+                fail .BufferTooSmall { needed: out + 1u64, capacity: cap }
+            }
+            dst[out] = 0x5Cu8
+            out += 1u64
+            pos += 2u64
+        } else if pos + 1u64 < n {
+            // Preserve unknown escape sequence verbatim (`\x` -> `\x`).
+            if out + 2u64 > cap {
+                fail .BufferTooSmall { needed: out + 2u64, capacity: cap }
+            }
+            dst[out] = 0x5Cu8
+            dst[out + 1u64] = src[pos + 1u64]
+            out += 2u64
+            pos += 2u64
+        } else {
+            // Lone trailing backslash at end of field.
+            if out + 1u64 > cap {
+                fail .BufferTooSmall { needed: out + 1u64, capacity: cap }
+            }
+            dst[out] = 0x5Cu8
+            out += 1u64
+            pos += 1u64
+        }
+
+        if pos < n {
+            next_bs = std.bytes.find_byte(src, pos, n, 0x5Cu8)
+        }
+    }
+
+    out
+}
+
+/// Zero-allocation canonical `fstab(5)` escaping of `src` into `dst`.
+///
+/// Escapes:
+/// - `' '` (0x20) -> `\040`
+/// - `'\t'` (0x09) -> `\011`
+/// - `'\n'` (0x0A) -> `\012`
+/// - `'\\'` (0x5C) -> `\134`
+///
+/// Uses SIMD `std.bytes.find_stop_nibble` to bulk-copy safe runs verbatim.
+/// Returns the number of bytes written to `dst`.
+pub fn escape_field_into(src: [u8], mut dst: [u8]) -> u64 fails { FstabError } {
+    let n: u64 = src.len()
+    let cap: u64 = dst.len()
+    let hit: u64 = std.bytes.find_stop_nibble(src, 0u64, n, ESCAPE_STOP_LO, ESCAPE_STOP_HI)
+    if hit == n {
+        if n > cap {
+            fail .BufferTooSmall { needed: n, capacity: cap }
+        }
+        copy_bytes(src, 0u64, mut dst, 0u64, n)
+        return n
+    }
+
+    let pos: u64 = 0u64
+    let out: u64 = 0u64
+    let next_hit: u64 = hit
+
+    while pos < n {
+        if next_hit > pos {
+            let chunk: u64 = next_hit - pos
+            if out + chunk > cap {
+                fail .BufferTooSmall { needed: out + chunk, capacity: cap }
+            }
+            copy_bytes(src, pos, mut dst, out, chunk)
+            out += chunk
+            pos = next_hit
+        }
+        if pos >= n {
+            break
+        }
+
+        if out + 4u64 > cap {
+            fail .BufferTooSmall { needed: out + 4u64, capacity: cap }
+        }
+        let b: u8 = src[pos]
+        dst[out] = 0x5Cu8
+        if b == 0x20u8 {
+            // \040
+            dst[out + 1u64] = 0x30u8
+            dst[out + 2u64] = 0x34u8
+            dst[out + 3u64] = 0x30u8
+        } else if b == 0x09u8 {
+            // \011
+            dst[out + 1u64] = 0x30u8
+            dst[out + 2u64] = 0x31u8
+            dst[out + 3u64] = 0x31u8
+        } else if b == 0x0Au8 {
+            // \012
+            dst[out + 1u64] = 0x30u8
+            dst[out + 2u64] = 0x31u8
+            dst[out + 3u64] = 0x32u8
+        } else {
+            // \134 (backslash)
+            dst[out + 1u64] = 0x31u8
+            dst[out + 2u64] = 0x33u8
+            dst[out + 3u64] = 0x34u8
+        }
+        out += 4u64
+        pos += 1u64
+
+        if pos < n {
+            next_hit = std.bytes.find_stop_nibble(src, pos, n, ESCAPE_STOP_LO, ESCAPE_STOP_HI)
+        }
+    }
+
+    out
+}
+
+/// Owned convenience helper: unescape an `fstab(5)` field slice into a UTF-8 `str`.
+pub fn unescape_field_bytes(src: [u8], line: u64, col: u64) -> str fails { FstabError } {
+    if !has_fstab_escape(src) {
+        let s: str = std.bytes.to_str(src) catch {
+            std.Malformed { .. } => fail .InvalidUtf8 { line: line, col: col },
+        }
+        return s
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(src.len())
+    let written: u64 = unescape_field_into(src, mut buf.slice_mut(0u64, src.len()))?
+    buf.truncate(written)
+    buf.into_str() catch {
+        std.Malformed { .. } => fail .InvalidUtf8 { line: line, col: col },
+    }
+}
+
+/// Owned convenience helper: unescape an `fstab(5)` field `str`.
+pub fn unescape_field(s: str) -> str fails { FstabError } {
+    unescape_field_bytes(s, 0u64, 0u64)?
+}
+
+/// Append canonical `fstab(5)` escaped bytes of `src` onto `out`.
+pub fn push_escaped_field(mut out: std.bytes.Bytes, src: [u8]) {
+    let n: u64 = src.len()
+    let pos: u64 = 0u64
+    while pos < n {
+        let hit: u64 = std.bytes.find_stop_nibble(src, pos, n, ESCAPE_STOP_LO, ESCAPE_STOP_HI)
+        if hit > pos {
+            out.push_bytes(src[pos..hit])
+            pos = hit
+        }
+        if pos >= n {
+            break
+        }
+        let b: u8 = src[pos]
+        if b == 0x20u8 {
+            out.push_str("\\040")
+        } else if b == 0x09u8 {
+            out.push_str("\\011")
+        } else if b == 0x0Au8 {
+            out.push_str("\\012")
+        } else {
+            out.push_str("\\134")
+        }
+        pos += 1u64
+    }
+}
+
+/// Owned convenience helper: canonically escape a field `str` for `/etc/fstab` output.
+pub fn escape_field(s: str) -> str {
+    if !needs_fstab_escape(s) {
+        return s.clone()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 16u64)
+    push_escaped_field(mut out, s)
+    out.into_str_lossy()
+}

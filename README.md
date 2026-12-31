@@ -1,0 +1,145 @@
+# `fstab_table` — Pure Blood Zero-Alloc Linux/Unix `/etc/fstab` (`fstab(5)`) Codec
+
+<!-- blood-libs:install:start -->
+> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/fstab-table@v0.1.0` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
+<!-- blood-libs:install:end -->
+
+Clean-room, sans-I/O, zero-allocation **`/etc/fstab` (`fstab(5)`)** parser, validator, lossless
+editor, and canonical writer in pure **Blood `v0.0.26`**, modeled on Linux `fstab(5)` /
+`getmntent(3)` and [`cholcombe973/fstab`](https://github.com/cholcombe973/fstab) (`0.4.0`).
+
+## Capabilities & Scope
+
+- **Zero-Alloc SIMD Streaming Parser (`stream.blood`, `@budget(max_heap_allocs: 0)`):**
+  - `FstabLineIter` (`@derive(Copy)`): streams `RawFstabLine` (`Blank`, `Comment`, `Entry`) or
+    entries directly (`next_entry`) over `[u8]` with **0 heap allocations** using SIMD scanners
+    (`std.bytes.find_byte`, `std.bytes.find_byte2`, `std.bytes.find_byte3`,
+    `std.bytes.find_stop_nibble`).
+  - `FsEntryView` borrows every field zero-copy from the input slice and reports
+    `spec_has_escape`, `mountpoint_has_escape`, and `options_has_escape` flags so callers skip
+    unescaping completely on plain ASCII fields.
+  - `MountOptionIter` (`@derive(Copy)`) iterates comma-separated `fs_mntops` (`Flag` and
+    `KeyValue`) in place, respecting single- and double-quoted values containing commas
+    (e.g., SELinux `context="system_u:object_r:tmp_t:s0:c1,c2"`).
+  - Supports 4-, 5-, and 6-field lines (`dump_freq = 0`, `passno = 0` when omitted per
+    `fstab(5)`), optional 3-field `libmount` mode, strict 6-field mode, and LF/CRLF endings.
+- **Zero-Alloc `fstab(5)` Octal Escaping (`escape.blood`):**
+  - `unescape_field_into` / `escape_field_into` (`@budget(max_heap_allocs: 0)`): fast-path SIMD
+    bulk-copy for unescaped spans; decodes `\040` (`' '`), `\011` (`'\t'`), `\012` (`'\n'`),
+    `\134` (`'\\'`), `\\` (`'\\'`), and arbitrary 3-digit octals `\NNN` (preserving unknown
+    escapes and trailing `\` per glibc `decode_name()`); encodes canonically to `\040`, `\011`,
+    `\012`, `\134`.
+- **Rich Typed Specifiers & Lossless Owned Editing (`types.blood`, `parser.blood`):**
+  - `FsSpec` / `FsSpecKind`: `Device` (`/dev/...`, `/dev/mapper/...`), `Uuid` (`UUID=`),
+    `Label` (`LABEL=`), `PartUuid` (`PARTUUID=`), `PartLabel` (`PARTLABEL=`), `Id` (`ID=`),
+    `Path` (`PATH=`), `Nfs` (`host:/export`, `[ipv6]:/export`), `Cifs` (`//host/share`),
+    `Pseudo` (`tmpfs`, `proc`, `sysfs`, `overlay`, `devpts`, `cgroup2`, `none`, ...), `Other`.
+  - `parse_fstab` returns an `FstabDoc` preserving exact line order, `#` comments, blank lines,
+    line endings, and untouched original lines for **lossless round-trip editing** via
+    `add_entry`, `upsert_by_mountpoint`, `remove_by_mountpoint`, and `remove_by_spec`.
+- **Semantic Validator (`validate_fstab`):**
+  - Detects duplicate non-swap mountpoints (HashDoS-safe via `std.BTreeMap`), invalid `passno`
+    (`> 2`, root `/` without `passno == 1`, non-root with `passno == 1`), `dump_freq > 1`,
+    conflicting mount options (`ro`+`rw`, `auto`+`noauto`, `exec`+`noexec`, `suid`+`nosuid`,
+    `dev`+`nodev`, `sync`+`async`, `atime`+`noatime`), invalid/relative mountpoints, swap
+    mountpoint mismatches, invalid `UUID=`/`PARTUUID=`/`NFS`/`CIFS` syntax, empty tags, and
+    deprecated `ID=` tags.
+- **Canonical, Aligned & Zero-Alloc Writer (`writer.blood`):**
+  - `FstabWriter`, `to_fstab`, `to_fstab_with` (`default` lossless, `canonical` normalized,
+    `aligned` pretty column-padded), `format_entry`, plus zero-allocation `write_entry_into` and
+    `write_fstab_into` (`@budget(max_heap_allocs: 0)`).
+
+## Design Highlights
+
+- **Pure & freestanding:** `caps: []`, `0 unsafe`, `0 extern service`, **0 external
+  dependencies** (`std` only) — compiles identically on native LLVM, BIR VM, and freestanding
+  `wasm32-unknown-unknown` (`0` host imports).
+- **Proven zero-allocation hot paths:** `FstabLineIter`, `MountOptionIter`,
+  `unescape_field_into`, `escape_field_into`, `write_entry_into`, and `write_fstab_into` all
+  pass `@budget(max_heap_allocs: 0)` verification in the Blood BIR VM (including over a full
+  300.51 KiB / 2,176-entry enterprise cluster `/etc/fstab` corpus).
+- **Property-tested & fuzz-hardened:** 36 tests covering all `fs_spec` formats, all 256 octal
+  values, upstream `fstab 0.4.0` parity, lossless editing, validation, `std.Tape` round-trip
+  and streaming-vs-owned differential proofs, and arbitrary-byte zero-trap fuzzing.
+
+## Installation
+
+Add `fstab_table` to your `package.blood`:
+
+```blood
+Package {
+    name: "my_tool"
+    src: "."
+    deps: [
+        Dep { name: "fstab_table", git: "https://github.com/Blood-Libs/fstab-table", tag: "v0.1.0", caps: [] }
+    ]
+    caps: []
+}
+```
+
+## Quick Start
+
+### Lossless Parse, Edit, Validate & Serialize
+
+```blood
+let input: str = "# System mounts\nUUID=378f3c86-b21a-4172-832d-e2b3d4bc7511 / ext4 noatime 0 1\n"
+let doc: fstab_table.FstabDoc = fstab_table.parse_fstab_str(input)?
+
+let added: bool = fstab_table.upsert_by_mountpoint(mut doc, fstab_table.FsEntry.new(
+    .Label { value: "Backup Archive" },
+    "/mnt/backup archive",
+    "xfs",
+    [fstab_table.MountOption.flag("rw"), fstab_table.MountOption.flag("nofail")],
+    0u16,
+    2u16,
+))
+assert added
+assert fstab_table.validate_fstab(doc).is_empty()
+
+let serialized: str = fstab_table.to_fstab(doc)
+// Preserves original comment + `/` line verbatim and escapes spaces to `\040` on the new line.
+```
+
+### Zero-Allocation Streaming (`@budget(max_heap_allocs: 0)`)
+
+```blood
+let it: fstab_table.FstabLineIter = fstab_table.FstabLineIter.new()
+let scratch: [u8; 512] = [0u8; 512]
+loop {
+    let .Some(entry) = it.next_entry(raw_bytes)? else { break }
+    let mp: [u8] = if !entry.mountpoint_has_escape {
+        entry.mountpoint_slice(raw_bytes)
+    } else {
+        let n: u64 = fstab_table.unescape_field_into(entry.mountpoint_slice(raw_bytes), mut scratch)?
+        scratch[0u64..n]
+    }
+    let _ = mp
+}
+```
+
+## Parity & Coverage vs Upstream `fstab 0.4.0` & `fstab(5)`
+
+| Capability | Upstream `fstab 0.4.0` | `fstab_table` `v0.1.0` |
+|---|---|---|
+| In-memory byte/str parsing (sans-I/O) | Private (`fn parse_entries`) | Public (`FstabLineIter`, `parse_fstab`, `parse_entries`) |
+| Zero-alloc streaming (`0` heap allocs) | No (`Vec<FsEntry>` + `String`s) | Yes (`@budget(max_heap_allocs: 0)`) |
+| `fs_spec` typed specifiers (`UUID=`, `LABEL=`, `PARTUUID=`, `PARTLABEL=`, `ID=`, `PATH=`, NFS, CIFS, Pseudo) | Raw `String` | Full `FsSpec` enum + zero-alloc `FsSpecKind` |
+| Octal escapes (`\040`, `\011`, `\012`, `\134`, `\NNN`, `\\`) | Not decoded | Full SIMD `unescape_field_into` / `escape_field_into` |
+| 4- and 5-field lines (`freq`/`passno` defaults) | Skipped (`len != 6`) | Supported per `fstab(5)` (+ optional 3-field `libmount` mode) |
+| Quoted comma-bearing mount options (`context="a,b"`) | Naive `split(',')` | Quote-aware `MountOptionIter` & `MountOption` |
+| Lossless `#` comment & blank-line preservation on edit | Dropped on save | Full lossless `FstabDoc` + `to_fstab` |
+| Semantic validation (`validate_fstab`) | No | Yes (duplicates, `passno`, conflicts, UUID/NFS/CIFS, tags) |
+| Aligned column & zero-alloc writers | Space-separated `File` write | `FstabWriter`, `aligned`, `canonical`, `write_entry_into`, `write_fstab_into` |
+| Direct disk I/O (`File::open` / `save_fstab`) | Yes (`std::fs`) | Deliberately omitted (`caps: []`, sans-I/O, WASM32 pure) |
+
+## Known Limitations
+
+- `fstab_table` is intentionally **sans-I/O** (`caps: []`); reading/writing `/etc/fstab` on disk
+  (including atomic temp-file + `fsync` + `rename`) is left to the caller's host layer.
+- Non-UTF-8 raw OS paths are rejected when `ParseOptions.validate_utf8 == true` (set
+  `validate_utf8: false` on `FstabLineIter` to stream arbitrary raw byte slices).
+
+## Credits & License
+
+- Licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
+- Upstream attribution and specification notes are documented in [`NOTICE.md`](NOTICE.md).

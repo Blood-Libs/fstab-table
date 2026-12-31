@@ -1,0 +1,387 @@
+/// Unit tests for owned lossless parser (`parse_fstab`), document editors
+/// (`add_entry`, `upsert_by_mountpoint`, `remove_by_mountpoint`), semantic
+/// validator (`validate_fstab`), and canonical/aligned/lossless `FstabWriter`.
+namespace fstab_table
+
+test "upstream_fstab_0_4_0_corpus_parity" {
+    // Exact fixture from upstream `cholcombe973/fstab` `0.4.0` `src/lib.rs` `test_parser`.
+    let input: str = "\n# /etc/fstab: static file system information.\n#\n# Use 'blkid' to print the universally unique identifier for a\n# device; this may be used with UUID= as a more robust way to name devices\n# that works even if disks are added and removed. See fstab(5).\n#\n# <file system> <mount point>   <type>  <options>       <dump>  <pass>\n/dev/mapper/xubuntu--vg--ssd-root /               ext4    noatime,errors=remount-ro 0       1\n# /boot was on /dev/sda1 during installation\nUUID=378f3c86-b21a-4172-832d-e2b3d4bc7511 /boot           ext2    defaults        0       2\n/dev/mapper/xubuntu--vg--ssd-swap_1 none            swap    sw              0       0\nUUID=be8a49b9-91a3-48df-b91b-20a0b409ba0f /mnt/raid ext4 errors=remount-ro,user 0 1\n# tmpfs /tmp tmpfs rw,nosuid,nodev\n"
+
+    let doc: FstabDoc = parse_fstab_str(input)?
+    assert doc.entry_count() == 4u64
+    assert doc.comment_count() == 9u64
+    assert doc.blank_count() == 1u64
+
+    let entries: Vec<FsEntry> = doc.entries()
+    assert entries.len() == 4u64
+
+    assert entries[0u64].spec == .Device { path: "/dev/mapper/xubuntu--vg--ssd-root" }
+    assert entries[0u64].mountpoint == "/"
+    assert entries[0u64].vfs_type == "ext4"
+    assert entries[0u64].options.len() == 2u64
+    assert entries[0u64].has_option("noatime")
+    assert entries[0u64].get_option("errors") == .Some("remount-ro")
+    assert entries[0u64].dump_freq == 0u16
+    assert entries[0u64].passno == 1u16
+
+    assert entries[1u64].spec == .Uuid { value: "378f3c86-b21a-4172-832d-e2b3d4bc7511" }
+    assert entries[1u64].mountpoint == "/boot"
+    assert entries[1u64].vfs_type == "ext2"
+    assert entries[1u64].passno == 2u16
+
+    assert entries[2u64].spec == .Device { path: "/dev/mapper/xubuntu--vg--ssd-swap_1" }
+    assert entries[2u64].mountpoint == "none"
+    assert entries[2u64].is_swap()
+    assert entries[2u64].passno == 0u16
+
+    assert entries[3u64].spec == .Uuid { value: "be8a49b9-91a3-48df-b91b-20a0b409ba0f" }
+    assert entries[3u64].mountpoint == "/mnt/raid"
+    assert entries[3u64].has_option("user")
+    assert entries[3u64].passno == 1u16
+
+    // Untouched lossless round-trip preserves exact bytes including comments & spacing!
+    assert to_fstab(doc) == input
+}
+
+test "parse_all_spec_variants_and_raw_roundtrip" {
+    let input: str = "/dev/nvme0n1p1 / ext4 defaults 0 1\nUUID=11111111-2222-3333-4444-555555555555 /var ext4 noatime 0 2\nLABEL=My\\040Data /mnt/data xfs defaults 0 2\nPARTUUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee /boot ext4 defaults 0 2\nPARTLABEL=EFI\\040Part /boot/efi vfat umask=0077 0 2\nID=ata-NVME_001 /mnt/id ext4 defaults 0 2\nPATH=pci-0000:03:00.0-nvme-1 /mnt/path ext4 defaults 0 2\nnfs01.example.internal:/exports/prod /mnt/nfs nfs4 rw,hard,_netdev 0 0\n[fd00:10::1]:/exports/v6 /mnt/nfs6 nfs4 rw,_netdev 0 0\n//smb01.example.internal/share/sub /mnt/smb cifs credentials=/etc/creds,_netdev 0 0\ntmpfs /tmp tmpfs rw,nosuid,nodev,size=4G 0 0\nproc /proc proc defaults 0 0\nsysfs /sys sysfs defaults 0 0\noverlay /mnt/ovl overlay lowerdir=/a,upperdir=/b,workdir=/w 0 0\n"
+    let entries: Vec<FsEntry> = parse_entries(input)?
+    assert entries.len() == 14u64
+
+    assert entries[0u64].spec == .Device { path: "/dev/nvme0n1p1" }
+    assert entries[1u64].spec == .Uuid { value: "11111111-2222-3333-4444-555555555555" }
+    assert entries[2u64].spec == .Label { value: "My Data" }
+    assert entries[3u64].spec == .PartUuid { value: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }
+    assert entries[4u64].spec == .PartLabel { value: "EFI Part" }
+    assert entries[5u64].spec == .Id { value: "ata-NVME_001" }
+    assert entries[6u64].spec == .Path { value: "pci-0000:03:00.0-nvme-1" }
+    assert entries[7u64].spec == .Nfs { host: "nfs01.example.internal", export: "/exports/prod" }
+    assert entries[8u64].spec == .Nfs { host: "[fd00:10::1]", export: "/exports/v6" }
+    assert entries[9u64].spec == .Cifs { host: "smb01.example.internal", share: "share/sub" }
+    assert entries[10u64].spec == .Pseudo { name: "tmpfs" }
+    assert entries[11u64].spec == .Pseudo { name: "proc" }
+    assert entries[12u64].spec == .Pseudo { name: "sysfs" }
+    assert entries[13u64].spec == .Pseudo { name: "overlay" }
+
+    assert entries[1u64].spec.is_tag()
+    assert entries[7u64].spec.is_network()
+    assert entries[9u64].spec.is_network()
+    assert entries[10u64].spec.is_pseudo()
+    assert entries[7u64].is_network()
+    assert entries[9u64].is_network()
+    assert entries[0u64].is_root()
+
+    // Check `to_raw_str` reconstruction for every variant
+    assert entries[2u64].spec.to_raw_str() == "LABEL=My Data"
+    assert entries[7u64].spec.to_raw_str() == "nfs01.example.internal:/exports/prod"
+    assert entries[8u64].spec.to_raw_str() == "[fd00:10::1]:/exports/v6"
+    assert entries[9u64].spec.to_raw_str() == "//smb01.example.internal/share/sub"
+}
+
+test "entry_option_helpers_last_wins_set_and_remove" {
+    let e: FsEntry = parse_entry_line("/dev/sda1 /mnt/app ext4 rw,noatime,commit=30,ro,commit=60 0 2")?
+    assert e.is_readonly()
+    assert e.get_option("commit") == .Some("60")
+    assert e.get_option("noatime") is .None
+    assert e.has_option("noatime")
+
+    e.set_option(MountOption.flag("rw"))
+    assert !e.is_readonly()
+    e.set_option(MountOption.kv("commit", "15"))
+    assert e.get_option("commit") == .Some("15")
+    assert e.remove_option("noatime")
+    assert !e.has_option("noatime")
+    assert !e.remove_option("does_not_exist")
+}
+
+test "entry_option_escaped_equals_and_quoted_commas" {
+    let e: FsEntry = parse_entry_line("tmpfs /tmp tmpfs context=\"system_u:object_r:tmp_t:s0:c1,c2\",k\\075v,dir=/mnt/a\\040b 0 0")?
+    assert e.options.len() == 3u64
+    assert e.get_option("context") == .Some("system_u:object_r:tmp_t:s0:c1,c2")
+    assert e.get_option("k") == .Some("v")
+    assert e.get_option("dir") == .Some("/mnt/a b")
+
+    // Re-serialize and re-parse preserves quoted comma and escaped space
+    let formatted: str = format_entry(e)
+    let reparsed: FsEntry = parse_entry_line(formatted)?
+    assert reparsed.get_option("context") == .Some("system_u:object_r:tmp_t:s0:c1,c2")
+    assert reparsed.get_option("dir") == .Some("/mnt/a b")
+}
+
+test "lossless_editing_upsert_add_remove_preserves_comments" {
+    let orig: str = "# System mounts\nUUID=1111-2222  /       ext4  defaults  0  1\n\n# Data volume\nUUID=3333-4444  /data   xfs   noatime   0  2\n# End\n"
+    let doc: FstabDoc = parse_fstab_str(orig)?
+
+    // Upsert `/data` in place -> updates only `/data` while keeping `/` and all comments intact!
+    let updated_data: FsEntry = FsEntry.new(
+        .Uuid { value: "9999-8888" },
+        "/data",
+        "btrfs",
+        [MountOption.flag("rw"), MountOption.kv("compress", "zstd:3")],
+        0u16,
+        0u16,
+    )
+    let inserted: bool = upsert_by_mountpoint(mut doc, move updated_data)
+    assert !inserted
+
+    // Upsert new mountpoint `/backup` -> appends
+    let backup: FsEntry = FsEntry.new(
+        .Label { value: "Backup Drive" },
+        "/mnt/backup drive",
+        "ext4",
+        [MountOption.flag("defaults"), MountOption.flag("nofail")],
+        0u16,
+        2u16,
+    )
+    assert upsert_by_mountpoint(mut doc, move backup)
+
+    // Append one more via `add_entry`
+    add_entry(mut doc, FsEntry.new(
+        .Pseudo { name: "tmpfs" },
+        "/run/cache",
+        "tmpfs",
+        [MountOption.kv("size", "1G")],
+        0u16,
+        0u16,
+    ))
+
+    let out: str = to_fstab(doc)
+    assert out.contains("# System mounts\nUUID=1111-2222  /       ext4  defaults  0  1\n\n# Data volume\n")
+    assert out.contains("UUID=9999-8888\t/data\tbtrfs\trw,compress=zstd:3\t0\t0\n")
+    assert out.contains("# End\n")
+    assert out.contains("LABEL=Backup\\040Drive\t/mnt/backup\\040drive\text4\tdefaults,nofail\t0\t2\n")
+
+    // Remove `/run/cache` and verify comments still intact
+    assert remove_by_mountpoint(mut doc, "/run/cache")
+    assert !remove_by_mountpoint(mut doc, "/nonexistent")
+    assert doc.entry_count() == 3u64
+    assert doc.comment_count() == 3u64
+    assert doc.find_by_mountpoint("/data") is .Some(_)
+    assert doc.find_by_spec("LABEL=Backup Drive") is .Some(_)
+
+    // Round-trip the edited document cleanly
+    let reparsed: FstabDoc = parse_fstab_str(to_fstab(doc))?
+    assert reparsed.entry_count() == 3u64
+    assert reparsed.find_by_mountpoint("/mnt/backup drive") is .Some(_)
+}
+
+test "remove_by_spec_preserves_comments_and_other_entries" {
+    let orig: str = "# keep\n/dev/sda1 / ext4 defaults 0 1\n/dev/sdb1 /mnt/old ext4 defaults 0 2\n"
+    let doc: FstabDoc = parse_fstab_str(orig)?
+    assert doc.remove_by_spec("/dev/sdb1")
+    assert !doc.remove_by_spec("/dev/sdc1")
+    assert doc.entry_count() == 1u64
+    assert doc.comment_count() == 1u64
+    assert to_fstab(doc) == "# keep\n/dev/sda1 / ext4 defaults 0 1\n"
+}
+
+test "writer_canonical_aligned_crlf_and_builder_api" {
+    let w: FstabWriter = FstabWriter.new()
+    w.write_comment("Generated /etc/fstab")
+    w.write_blank()
+    w.write_entry(FsEntry.new(
+        .Uuid { value: "abcd-1234" },
+        "/",
+        "ext4",
+        [MountOption.flag("rw"), MountOption.flag("noatime")],
+        0u16,
+        1u16,
+    ))
+    w.write_entry(FsEntry.new(
+        .Pseudo { name: "tmpfs" },
+        "/tmp",
+        "tmpfs",
+        [],
+        0u16,
+        0u16,
+    ))
+    let built: str = w.into_str()
+    assert built == "# Generated /etc/fstab\n\nUUID=abcd-1234\t/\text4\trw,noatime\t0\t1\ntmpfs\t/tmp\ttmpfs\tdefaults\t0\t0\n"
+
+    let doc: FstabDoc = parse_fstab_str(built)?
+    let aligned: str = to_fstab_with(doc, WriteOptions.aligned())
+    // Aligned format parses back to identical semantic entries
+    let reparsed: FstabDoc = parse_fstab_str(aligned)?
+    assert reparsed.entries() == doc.entries()
+
+    // CRLF option
+    let crlf_opts: WriteOptions = WriteOptions {
+        separator: 0x09u8,
+        line_ending: .CrLf,
+        preserve_raw_lines: false,
+        align_columns: false,
+        always_write_freq_passno: true,
+    }
+    let crlf_out: str = to_fstab_with(doc, crlf_opts)
+    assert crlf_out.contains("\r\n")
+    let reparsed_crlf: FstabDoc = parse_fstab_str(crlf_out)?
+    assert reparsed_crlf.line_ending == .CrLf
+    assert reparsed_crlf.entries() == doc.entries()
+}
+
+test "validate_fstab_clean_enterprise_document" {
+    let clean: str = "# Clean fstab\nUUID=378f3c86-b21a-4172-832d-e2b3d4bc7511 / ext4 rw,noatime 0 1\nUUID=A40D-85E7 /boot/efi vfat umask=0077 0 2\n/dev/mapper/vg0-swap none swap sw 0 0\n/dev/mapper/vg0-swap2 none swap sw,pri=5 0 0\nnfs01.example.internal:/exports/app /mnt/app nfs4 rw,_netdev 0 0\n//smb01.example.internal/docs /mnt/docs cifs credentials=/etc/creds,_netdev 0 0\ntmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n"
+    let doc: FstabDoc = parse_fstab_str(clean)?
+    let issues: Vec<ValidationIssue> = validate_fstab(doc)
+    assert issues.is_empty()
+}
+
+test "validate_fstab_duplicate_mountpoints_and_passno" {
+    let bad: str = "UUID=378f3c86-b21a-4172-832d-e2b3d4bc7511 / ext4 defaults 0 0\n/dev/sdb1 /data ext4 defaults 0 1\n/dev/sdc1 /data xfs defaults 0 5\n"
+    let doc: FstabDoc = parse_fstab_str(bad)?
+    let issues: Vec<ValidationIssue> = validate_fstab(doc)
+
+    let saw_dup: bool = false
+    let saw_pass_err: bool = false
+    let saw_root_warn: bool = false
+    let saw_nonroot_warn: bool = false
+    let i: u64 = 0u64
+    while i < issues.len() {
+        let iss: ValidationIssue = issues[i].clone()
+        if iss.kind == .DuplicateMountPoint && iss.severity == .Error && iss.line == 3u64 {
+            saw_dup = true
+        }
+        if iss.kind == .InvalidPassNo && iss.severity == .Error && iss.line == 3u64 {
+            saw_pass_err = true
+        }
+        if iss.kind == .InvalidPassNo && iss.severity == .Warning && iss.line == 1u64 {
+            saw_root_warn = true
+        }
+        if iss.kind == .InvalidPassNo && iss.severity == .Warning && iss.line == 2u64 {
+            saw_nonroot_warn = true
+        }
+        i += 1u64
+    }
+    assert saw_dup
+    assert saw_pass_err
+    assert saw_root_warn
+    assert saw_nonroot_warn
+}
+
+test "validate_fstab_conflicting_options" {
+    let bad: str = "/dev/sda1 / ext4 ro,rw,auto,noauto,exec,noexec,sync,async 0 1\n"
+    let doc: FstabDoc = parse_fstab_str(bad)?
+    let issues: Vec<ValidationIssue> = validate_fstab(doc)
+    let ro_rw_err: bool = false
+    let conflict_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < issues.len() {
+        if issues[i].kind == .ConflictingOptions {
+            conflict_count += 1u64
+            if issues[i].severity == .Error {
+                ro_rw_err = true
+            }
+        }
+        i += 1u64
+    }
+    assert ro_rw_err
+    assert conflict_count == 4u64
+}
+
+test "validate_fstab_uuid_nfs_cifs_mountpoint_and_deprecated_id" {
+    let bad: str = "UUID=not-a-valid-uuid! / ext4 defaults 0 1\nPARTUUID=12 /boot ext4 defaults 0 2\nnfs01.example.internal:relative/export /mnt/nfs nfs4 defaults 0 0\n//smb01.example.internal /mnt/cifs cifs defaults 0 0\nID=ata-DRIVE_01 /mnt/id ext4 defaults 2 2\nLABEL= /mnt/empty-lbl ext4 defaults 0 2\n/dev/sda9 relative/mp ext4 defaults 0 2\n/dev/sda10 /mnt/swap-bad swap sw 0 0\n"
+    let doc: FstabDoc = parse_fstab_str(bad)?
+    let issues: Vec<ValidationIssue> = validate_fstab(doc)
+
+    let has_uuid: bool = false
+    let has_nfs: bool = false
+    let has_cifs: bool = false
+    let has_id_warn: bool = false
+    let has_empty_spec: bool = false
+    let has_bad_mp: bool = false
+    let has_freq_warn: bool = false
+    let i: u64 = 0u64
+    while i < issues.len() {
+        match issues[i].kind {
+            .InvalidUuidSyntax => { has_uuid = true },
+            .InvalidNfsSyntax => { has_nfs = true },
+            .InvalidCifsSyntax => { has_cifs = true },
+            .DeprecatedTag => { has_id_warn = true },
+            .EmptySpecValue => { has_empty_spec = true },
+            .InvalidMountPoint => { has_bad_mp = true },
+            .InvalidDumpFreq => { has_freq_warn = true },
+            _ => {},
+        }
+        i += 1u64
+    }
+    assert has_uuid
+    assert has_nfs
+    assert has_cifs
+    assert has_id_warn
+    assert has_empty_spec
+    assert has_bad_mp
+    assert has_freq_warn
+}
+
+test "parse_fstab_empty_and_comments_only" {
+    let empty: FstabDoc = parse_fstab("")?
+    assert empty.lines.is_empty()
+    assert empty.entry_count() == 0u64
+    assert to_fstab(empty) == ""
+
+    let comments_only: str = "# only comments\n\n# second\n"
+    let cdoc: FstabDoc = parse_fstab_str(comments_only)?
+    assert cdoc.entry_count() == 0u64
+    assert cdoc.comment_count() == 2u64
+    assert cdoc.blank_count() == 1u64
+    assert to_fstab(cdoc) == comments_only
+}
+
+test "writer_omit_zero_freq_passno_and_crlf_zero_alloc" {
+    let opts: WriteOptions = WriteOptions {
+        separator: 0x20u8,
+        line_ending: .CrLf,
+        preserve_raw_lines: false,
+        align_columns: false,
+        always_write_freq_passno: false,
+    }
+    let buf: [u8; 128] = [0u8; 128]
+    let n1: u64 = write_entry_into("tmpfs", "/tmp", "tmpfs", "", 0u16, 0u16, opts, mut buf)?
+    assert std.bytes.eq(buf[0u64..n1], "tmpfs /tmp tmpfs defaults\r\n")
+
+    let n2: u64 = write_entry_into("/dev/sda1", "/", "ext4", "rw,noatime", 0u16, 1u16, opts, mut buf)?
+    assert std.bytes.eq(buf[0u64..n2], "/dev/sda1 / ext4 rw,noatime 0 1\r\n")
+
+    let tiny: [u8; 8] = [0u8; 8]
+    let r_tiny: Result<u64, FstabError> = try {
+        write_entry_into("/dev/sda1", "/", "ext4", "defaults", 0u16, 1u16, opts, mut tiny)?
+    }
+    assert r_tiny is .Err(.BufferTooSmall { .. })
+}
+
+test "doc_programmatic_builder_and_no_trailing_newline_preservation" {
+    let doc: FstabDoc = FstabDoc.new()
+    doc.add_comment("Header line")
+    doc.add_comment("# Already prefixed")
+    doc.add_comment("")
+    doc.add_blank()
+    doc.add_entry(FsEntry.new(
+        .Cifs { host: "smb01.example.internal", share: "public" },
+        "/mnt/public",
+        "cifs",
+        [MountOption.flag("ro"), MountOption.flag("_netdev")],
+        0u16,
+        0u16,
+    ))
+    assert doc.comment_count() == 3u64
+    assert doc.blank_count() == 1u64
+    assert doc.entry_count() == 1u64
+    assert doc.find_by_mountpoint("/mnt/public") is .Some(_)
+    assert doc.find_by_spec("//smb01.example.internal/public") is .Some(_)
+    assert doc.find_by_mountpoint("/missing") is .None
+    assert doc.find_by_spec("/dev/missing") is .None
+
+    // Document without trailing newline preserves trailing_newline == false on untouched round-trip
+    let no_nl: str = "# no eol\n/dev/sda1 / ext4 defaults 0 1"
+    let d2: FstabDoc = parse_fstab_str(no_nl)?
+    assert !d2.trailing_newline
+    assert to_fstab(d2) == no_nl
+}
+
+test "parse_entry_line_rejects_comment_or_blank" {
+    let r_blank: Result<FsEntry, FstabError> = try { parse_entry_line("   \n")? }
+    assert r_blank is .Err(.MissingSpec { .. })
+
+    let r_comment: Result<FsEntry, FstabError> = try { parse_entry_line("# just a comment\n")? }
+    assert r_comment is .Err(.MissingSpec { .. })
+}

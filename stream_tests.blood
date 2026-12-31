@@ -1,0 +1,341 @@
+/// Unit tests for zero-allocation streaming (`FstabLineIter`, `FsEntryView`,
+/// `MountOptionIter`) and octal escape/unescape (`escape.blood`).
+namespace fstab_table
+
+test "escape_unescape_standard_fstab_octals" {
+    assert unescape_field("hello\\040world")? == "hello world"
+    assert unescape_field("col1\\011col2")? == "col1\tcol2"
+    assert unescape_field("line1\\012line2")? == "line1\nline2"
+    assert unescape_field("a\\134b")? == "a\\b"
+    assert unescape_field("a\\\\b")? == "a\\b"
+    assert unescape_field("\\040\\011\\012\\134\\\\")? == " \t\n\\\\"
+    assert unescape_field("key\\075value")? == "key=value"
+    assert unescape_field("hash\\043tag")? == "hash#tag"
+}
+
+test "escape_unescape_unknown_trailing_and_utf8" {
+    // Unknown escapes & lone trailing backslash preserved verbatim (glibc decode_name)
+    assert unescape_field("plain-path")? == "plain-path"
+    assert unescape_field("")? == ""
+    assert unescape_field("trail\\")? == "trail\\"
+    assert unescape_field("bad\\999octal")? == "bad\\999octal"
+    assert unescape_field("unk\\xesc")? == "unk\\xesc"
+    // Multi-byte UTF-8 preserved directly and via raw octal UTF-8 bytes (\303\251 = 'é')
+    assert unescape_field("/mnt/café\\040drive")? == "/mnt/café drive"
+    assert unescape_field("/mnt/caf\\303\\251")? == "/mnt/café"
+}
+
+test "escape_canonical_and_roundtrip" {
+    assert escape_field("plain/path") == "plain/path"
+    assert escape_field("/mnt/My Drive") == "/mnt/My\\040Drive"
+    assert escape_field("a\tb\nc\\d") == "a\\011b\\012c\\134d"
+    assert !needs_fstab_escape("/dev/nvme0n1p1")
+    assert needs_fstab_escape("/mnt/my drive")
+    assert needs_fstab_escape("a\\b")
+    assert !has_fstab_escape("/dev/sda1")
+    assert has_fstab_escape("/mnt/my\\040drive")
+
+    let orig: str = "/mnt/Shared Folder\tTier\\01\nSub"
+    let esc: str = escape_field(orig)
+    assert esc == "/mnt/Shared\\040Folder\\011Tier\\13401\\012Sub"
+    assert unescape_field(esc)? == orig
+}
+
+test "escape_unescape_into_buffer_too_small" {
+    let small: [u8; 4] = [0u8; 4]
+    let r1: Result<u64, FstabError> = try { escape_field_into("a b", mut small)? }
+    assert r1 is .Err(.BufferTooSmall { needed: 5u64, capacity: 4u64 })
+
+    let r2: Result<u64, FstabError> = try { unescape_field_into("abcdef", mut small)? }
+    assert r2 is .Err(.BufferTooSmall { needed: 6u64, capacity: 4u64 })
+}
+
+test "classify_all_fs_spec_kinds" {
+    assert classify_spec_bytes("/dev/sda1") == .Device
+    assert classify_spec_bytes("/dev/mapper/vg0-root") == .Device
+    assert classify_spec_bytes("/dev/disk/by-uuid/abc") == .Device
+    assert classify_spec_bytes("UUID=378f3c86-b21a-4172-832d-e2b3d4bc7511") == .Uuid
+    assert classify_spec_bytes("uuid=lower-case") == .Uuid
+    assert classify_spec_bytes("LABEL=DATA_VOL") == .Label
+    assert classify_spec_bytes("PARTUUID=d091fd20-162a-43e1-ad50-0e3ce36ab051") == .PartUuid
+    assert classify_spec_bytes("PARTLABEL=EFI\\040System") == .PartLabel
+    assert classify_spec_bytes("ID=ata-SSD_001") == .Id
+    assert classify_spec_bytes("PATH=pci-0000:03:00.0-nvme-1") == .Path
+    assert classify_spec_bytes("nfs01.example.internal:/exports/data") == .Nfs
+    assert classify_spec_bytes("10.0.0.5:/srv/share") == .Nfs
+    assert classify_spec_bytes("[fd00::1]:/exports/v6") == .Nfs
+    assert classify_spec_bytes("//smb01.example.internal/share") == .Cifs
+    assert classify_spec_bytes("tmpfs") == .Pseudo
+    assert classify_spec_bytes("proc") == .Pseudo
+    assert classify_spec_bytes("sysfs") == .Pseudo
+    assert classify_spec_bytes("overlay") == .Pseudo
+    assert classify_spec_bytes("devpts") == .Pseudo
+    assert classify_spec_bytes("cgroup2") == .Pseudo
+    assert classify_spec_bytes("none") == .Pseudo
+    assert classify_spec_bytes("custom_source") == .Other
+}
+
+test "stream_line_iter_comments_blanks_crlf_and_no_trailing_nl" {
+    let input: str = "# header\r\n   # indented comment\r\n\r\n   \t  \r\nUUID=aaaa-bbbb /boot/efi vfat umask=0077 0 2\r\ntmpfs\t/tmp\ttmpfs\tdefaults\t0\t0"
+    let it: FstabLineIter = FstabLineIter.new()
+
+    let .Some(.Comment { text: t1, line: l1, .. }) = it.next(input)? else { assert false; return }
+    assert l1 == 1u64
+    assert std.bytes.eq(t1.slice(input), " header")
+
+    let .Some(.Comment { text: t2, line: l2, .. }) = it.next(input)? else { assert false; return }
+    assert l2 == 2u64
+    assert std.bytes.eq(t2.slice(input), " indented comment")
+
+    let .Some(.Blank { line: l3, .. }) = it.next(input)? else { assert false; return }
+    assert l3 == 3u64
+
+    let .Some(.Blank { line: l4, .. }) = it.next(input)? else { assert false; return }
+    assert l4 == 4u64
+
+    let .Some(.Entry { entry: e1 }) = it.next(input)? else { assert false; return }
+    assert e1.line == 5u64
+    assert e1.spec_kind(input) == .Uuid
+    assert std.bytes.eq(e1.mountpoint_slice(input), "/boot/efi")
+    assert std.bytes.eq(e1.vfs_type_slice(input), "vfat")
+    assert e1.dump_freq == 0u16
+    assert e1.passno == 2u16
+    assert !e1.spec_has_escape
+    assert !e1.mountpoint_has_escape
+
+    let .Some(.Entry { entry: e2 }) = it.next(input)? else { assert false; return }
+    assert e2.line == 6u64
+    assert e2.spec_kind(input) == .Pseudo
+    assert std.bytes.eq(e2.mountpoint_slice(input), "/tmp")
+    assert e2.dump_freq == 0u16
+    assert e2.passno == 0u16
+
+    assert it.next(input)? is .None
+}
+
+test "stream_4_5_6_fields_and_optional_3_field_libmount" {
+    let input: str = "tmpfs /run tmpfs rw,nosuid\nproc /proc proc defaults 1\n/dev/sda1 / ext4 noatime 0 1\n"
+    let it: FstabLineIter = FstabLineIter.new()
+
+    let .Some(e1) = it.next_entry(input)? else { assert false; return }
+    assert !e1.has_freq && !e1.has_passno
+    assert e1.dump_freq == 0u16 && e1.passno == 0u16
+
+    let .Some(e2) = it.next_entry(input)? else { assert false; return }
+    assert e2.has_freq && !e2.has_passno
+    assert e2.dump_freq == 1u16 && e2.passno == 0u16
+
+    let .Some(e3) = it.next_entry(input)? else { assert false; return }
+    assert e3.has_freq && e3.has_passno
+    assert e3.dump_freq == 0u16 && e3.passno == 1u16
+
+    assert it.next_entry(input)? is .None
+
+    // 3-field entry rejected in default mode, accepted in libmount mode
+    let three: str = "proc /proc proc\n"
+    let r_def: Result<Option<FsEntryView>, FstabError> = try {
+        let it_def: FstabLineIter = FstabLineIter.new()
+        it_def.next_entry(three)?
+    }
+    assert r_def is .Err(.MissingMountOptions { line: 1u64, .. })
+
+    let it_lm: FstabLineIter = FstabLineIter.with_options(ParseOptions.libmount())
+    let .Some(e_lm) = it_lm.next_entry(three)? else { assert false; return }
+    assert e_lm.options.is_empty()
+    assert e_lm.dump_freq == 0u16 && e_lm.passno == 0u16
+}
+
+test "stream_mount_option_iter_flags_kv_quotes_and_escapes" {
+    let line: str = "tmpfs /tmp tmpfs rw,noatime,size=16G,context=\"system_u:object_r:tmp_t:s0:c1,c2\",tag='a,b',empty=,lbl=foo\\040bar 0 0\n"
+    let it: FstabLineIter = FstabLineIter.new()
+    let .Some(e) = it.next_entry(line)? else { assert false; return }
+    assert e.options_has_escape
+
+    let oit: MountOptionIter = e.options_iter()
+
+    let .Some(o1) = oit.next(line) else { assert false; return }
+    assert !o1.has_value && std.bytes.eq(o1.key_slice(line), "rw")
+
+    let .Some(o2) = oit.next(line) else { assert false; return }
+    assert !o2.has_value && std.bytes.eq(o2.key_slice(line), "noatime")
+
+    let .Some(o3) = oit.next(line) else { assert false; return }
+    assert o3.has_value && !o3.quoted_value
+    assert std.bytes.eq(o3.key_slice(line), "size")
+    assert std.bytes.eq(o3.value_slice(line), "16G")
+
+    let .Some(o4) = oit.next(line) else { assert false; return }
+    assert o4.has_value && o4.quoted_value
+    assert std.bytes.eq(o4.key_slice(line), "context")
+    assert std.bytes.eq(o4.value_slice(line), "system_u:object_r:tmp_t:s0:c1,c2")
+
+    let .Some(o5) = oit.next(line) else { assert false; return }
+    assert o5.has_value && o5.quoted_value
+    assert std.bytes.eq(o5.key_slice(line), "tag")
+    assert std.bytes.eq(o5.value_slice(line), "a,b")
+
+    let .Some(o6) = oit.next(line) else { assert false; return }
+    assert o6.has_value
+    assert std.bytes.eq(o6.key_slice(line), "empty")
+    assert o6.value_slice(line).is_empty()
+
+    let .Some(o7) = oit.next(line) else { assert false; return }
+    assert o7.has_value && o7.has_escape
+    assert std.bytes.eq(o7.key_slice(line), "lbl")
+    assert std.bytes.eq(o7.value_slice(line), "foo\\040bar")
+
+    assert oit.next(line) is .None
+}
+
+test "stream_error_reporting_line_and_column" {
+    // Missing mountpoint on line 2
+    let e1: Option<FstabError> = try {
+        let it: FstabLineIter = FstabLineIter.new()
+        let _ = it.next_entry("# comment\n/dev/sda1\n")?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    assert e1 is .Some(.MissingMountPoint { line: 2u64, .. })
+
+    // Invalid dump freq on line 1
+    let e2: Option<FstabError> = try {
+        let it: FstabLineIter = FstabLineIter.new()
+        let _ = it.next_entry("/dev/sda1 / ext4 defaults abc 1\n")?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    assert e2 is .Some(.InvalidDumpFreq { line: 1u64, .. })
+    if e2 is .Some(err2) {
+        assert err2.line_number() == .Some(1u64)
+        assert err2.column() == .Some(27u64)
+    }
+
+    // Invalid passno (overflow u16)
+    let e3: Option<FstabError> = try {
+        let it: FstabLineIter = FstabLineIter.new()
+        let _ = it.next_entry("/dev/sda1 / ext4 defaults 0 99999\n")?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    assert e3 is .Some(.InvalidPassNo { line: 1u64, .. })
+
+    // Strict mode checks: relative mountpoint, trailing fields, empty option name, missing freq
+    let e4: Option<FstabError> = try {
+        let it: FstabLineIter = FstabLineIter.with_options(ParseOptions.strict())
+        let _ = it.next_entry("/dev/sda1 relative/path ext4 defaults 0 1\n")?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    assert e4 is .Some(.InvalidMountPoint { line: 1u64, col: 11u64 })
+
+    let e5: Option<FstabError> = try {
+        let it: FstabLineIter = FstabLineIter.with_options(ParseOptions.strict())
+        let _ = it.next_entry("/dev/sda1 / ext4 defaults 0 1 extra\n")?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    assert e5 is .Some(.TrailingFields { line: 1u64, col: 31u64 })
+
+    let e6: Option<FstabError> = try {
+        let it: FstabLineIter = FstabLineIter.with_options(ParseOptions.strict())
+        let _ = it.next_entry("/dev/sda1 / ext4 =bad,rw 0 1\n")?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    assert e6 is .Some(.InvalidOption { line: 1u64, .. })
+}
+
+test "stream_invalid_utf8_rejected" {
+    let bad: [u8; 22] = [
+        0x2Fu8, 0x64u8, 0x65u8, 0x76u8, 0x2Fu8, 0xFFu8, 0x20u8,
+        0x2Fu8, 0x20u8, 0x65u8, 0x78u8, 0x74u8, 0x34u8, 0x20u8,
+        0x72u8, 0x77u8, 0x20u8, 0x30u8, 0x20u8, 0x31u8, 0x0Au8, 0x00u8,
+    ]
+    let r: Result<Option<FsEntryView>, FstabError> = try {
+        let it: FstabLineIter = FstabLineIter.new()
+        it.next_entry(bad[0u64..21u64])?
+    }
+    assert r is .Err(.InvalidUtf8 { line: 1u64, .. })
+}
+
+test "stream_escape_flags_for_spec_and_mountpoint" {
+    let line: str = "LABEL=Data\\040Disk\t/mnt/data\\040disk\text4\tdefaults\t0\t2\n"
+    let it: FstabLineIter = FstabLineIter.new()
+    let .Some(e) = it.next_entry(line)? else { assert false; return }
+    assert e.spec_has_escape
+    assert e.mountpoint_has_escape
+    assert !e.options_has_escape
+
+    let buf: [u8; 64] = [0u8; 64]
+    let sn: u64 = unescape_field_into(e.spec_slice(line), mut buf)?
+    assert std.bytes.eq(buf[0u64..sn], "LABEL=Data Disk")
+    let mn: u64 = unescape_field_into(e.mountpoint_slice(line), mut buf)?
+    assert std.bytes.eq(buf[0u64..mn], "/mnt/data disk")
+}
+
+test "escape_all_256_octal_byte_values" {
+    let oct: [u8; 4] = [0x5Cu8, 0x30u8, 0x30u8, 0x30u8]
+    let out: [u8; 4] = [0u8; 4]
+    let v: u32 = 0u32
+    while v < 256u32 {
+        oct[1u64] = (0x30u32 + ((v >> 6u32) & 7u32)).to_u8()
+        oct[2u64] = (0x30u32 + ((v >> 3u32) & 7u32)).to_u8()
+        oct[3u64] = (0x30u32 + (v & 7u32)).to_u8()
+        let n: u64 = unescape_field_into(oct, mut out)?
+        assert n == 1u64
+        assert out[0u64] == v.to_u8()
+        v += 1u32
+    }
+}
+
+test "stream_mount_option_iter_edge_cases_and_range_bounds" {
+    // Empty options range -> 0 items
+    let empty_it: MountOptionIter = MountOptionIter.new(Range.empty(0u64))
+    assert empty_it.next("") is .None
+
+    // Single flag option
+    let single: str = "defaults"
+    let s_it: MountOptionIter = MountOptionIter.new(Range.new(0u64, single.len()))
+    let .Some(s1) = s_it.next(single) else { assert false; return }
+    assert !s1.has_value && std.bytes.eq(s1.key_slice(single), "defaults")
+    assert s_it.next(single) is .None
+
+    // Trailing comma produces trailing empty option token; unclosed quote consumes to end
+    let edge: str = "rw,note=\"unclosed,comma"
+    let e_it: MountOptionIter = MountOptionIter.new(Range.new(0u64, edge.len()))
+    let .Some(e1) = e_it.next(edge) else { assert false; return }
+    assert std.bytes.eq(e1.key_slice(edge), "rw")
+    let .Some(e2) = e_it.next(edge) else { assert false; return }
+    assert e2.has_value && !e2.quoted_value
+    assert std.bytes.eq(e2.key_slice(edge), "note")
+    assert std.bytes.eq(e2.value_slice(edge), "\"unclosed,comma")
+    assert e_it.next(edge) is .None
+
+    // Range clamping invariants
+    let clamped: Range = Range.new(10u64, 50u64)
+    assert clamped.len() == 40u64 && !clamped.is_empty()
+    assert clamped.slice("abc").is_empty()
+    let rev: Range = Range.new(5u64, 2u64)
+    assert rev.len() == 0u64 && rev.is_empty()
+    assert rev.slice("abcdef").is_empty()
+}
+
+test "error_line_and_column_accessors_all_variants" {
+    let bts: FstabError = .BufferTooSmall { needed: 10u64, capacity: 4u64 }
+    assert bts.line_number() is .None
+    assert bts.column() is .None
+
+    let mvt: FstabError = .MissingVfsType { line: 4u64, col: 12u64 }
+    assert mvt.line_number() == .Some(4u64)
+    assert mvt.column() == .Some(12u64)
+
+    let ms: FstabError = .MissingSpec { line: 0u64, col: 0u64 }
+    assert ms.line_number() is .None
+    assert ms.column() is .None
+}

@@ -1,0 +1,492 @@
+/// Canonical and lossless `/etc/fstab` (`fstab(5)`) writer (`FstabWriter`,
+/// `to_fstab`, `to_fstab_with`, `format_entry`) plus zero-allocation stack-buffer
+/// serializers (`write_entry_into`, `write_fstab_into`).
+namespace fstab_table
+
+/// Formatting configuration for [[FstabWriter]], [[to_fstab_with]], and [[write_entry_into]].
+@derive(Copy, Eq, Show)
+pub struct WriteOptions {
+    /// Column separator byte (`0x09` `'\t'` or `0x20` `' '`).
+    pub separator: u8
+    /// Line ending emitted after lines (`Lf` or `CrLf`).
+    pub line_ending: LineEnding
+    /// When `true`, untouched parsed entries keep their exact original raw text for lossless editing.
+    pub preserve_raw_lines: bool
+    /// When `true`, pad columns with spaces to align entry fields across the table.
+    pub align_columns: bool
+    /// Always emit columns 5 (`fs_freq`) and 6 (`fs_passno`), even when both are `0`.
+    pub always_write_freq_passno: bool
+}
+
+/// Canonical `fstab(5)` writer defaults: tab-separated, LF endings, lossless untouched lines,
+/// always emitting all 6 columns.
+@inline
+pub fn WriteOptions.default() -> WriteOptions {
+    WriteOptions {
+        separator: 0x09u8,
+        line_ending: .Lf,
+        preserve_raw_lines: true,
+        align_columns: false,
+        always_write_freq_passno: true,
+    }
+}
+
+/// Canonical normalized output (re-formats all entries uniformly with tab separators).
+@inline
+pub fn WriteOptions.canonical() -> WriteOptions {
+    WriteOptions {
+        separator: 0x09u8,
+        line_ending: .Lf,
+        preserve_raw_lines: false,
+        align_columns: false,
+        always_write_freq_passno: true,
+    }
+}
+
+/// Space-aligned pretty table output (computes column widths across the document).
+@inline
+pub fn WriteOptions.aligned() -> WriteOptions {
+    WriteOptions {
+        separator: 0x20u8,
+        line_ending: .Lf,
+        preserve_raw_lines: false,
+        align_columns: true,
+        always_write_freq_passno: true,
+    }
+}
+
+/// Format an option list into its canonical comma-separated string (`defaults` if empty).
+priv fn format_options_into(mut out: std.bytes.Bytes, options: Vec<MountOption>) {
+    if options.is_empty() {
+        out.push_str("defaults")
+        return
+    }
+    let i: u64 = 0u64
+    while i < options.len() {
+        if i > 0u64 {
+            out.push_byte(0x2Cu8)
+        }
+        let raw_opt: str = options[i].to_raw_str()
+        push_escaped_field(mut out, raw_opt)
+        i += 1u64
+    }
+}
+
+/// Format a single [[FsEntry]] into `out` without trailing newline.
+priv fn write_entry_bytes(mut out: std.bytes.Bytes, entry: FsEntry, sep: u8, always_fp: bool) {
+    let spec_raw: str = entry.spec.to_raw_str()
+    push_escaped_field(mut out, spec_raw)
+    out.push_byte(sep)
+    push_escaped_field(mut out, entry.mountpoint)
+    out.push_byte(sep)
+    push_escaped_field(mut out, entry.vfs_type)
+    out.push_byte(sep)
+    format_options_into(mut out, entry.options)
+    if always_fp || entry.dump_freq != 0u16 || entry.passno != 0u16 {
+        out.push_byte(sep)
+        out.push_u64(entry.dump_freq.to_u64())
+        out.push_byte(sep)
+        out.push_u64(entry.passno.to_u64())
+    }
+}
+
+/// Push `count` ASCII space bytes (`0x20`) onto `out`.
+priv fn push_spaces(mut out: std.bytes.Bytes, count: u64) {
+    let i: u64 = 0u64
+    while i < count {
+        out.push_byte(0x20u8)
+        i += 1u64
+    }
+}
+
+/// Streaming owned builder for `/etc/fstab` files.
+pub struct FstabWriter {
+    pub buf: std.bytes.Bytes
+    pub opts: WriteOptions
+}
+
+/// Create a new [[FstabWriter]] with `WriteOptions.default()`.
+pub fn FstabWriter.new() -> FstabWriter {
+    FstabWriter {
+        buf: std.bytes.Bytes.new(),
+        opts: WriteOptions.default(),
+    }
+}
+
+/// Create a new [[FstabWriter]] with explicit [[WriteOptions]].
+pub fn FstabWriter.with_options(opts: WriteOptions) -> FstabWriter {
+    FstabWriter {
+        buf: std.bytes.Bytes.new(),
+        opts: opts,
+    }
+}
+
+/// Write a comment line (prefixing `# ` if `text` does not already begin with `#`).
+pub fn FstabWriter.write_comment(mut w: FstabWriter, text: str) {
+    if text.starts_with("#") {
+        w.buf.push_str(text)
+    } else if text.is_empty() {
+        w.buf.push_byte(0x23u8)
+    } else {
+        w.buf.push_str("# ")
+        w.buf.push_str(text)
+    }
+    w.buf.push_str(w.opts.line_ending.as_str())
+}
+
+/// Write a blank line.
+pub fn FstabWriter.write_blank(mut w: FstabWriter) {
+    w.buf.push_str(w.opts.line_ending.as_str())
+}
+
+/// Write a single [[FsEntry]] followed by the configured line ending.
+pub fn FstabWriter.write_entry(mut w: FstabWriter, entry: FsEntry) {
+    write_entry_bytes(mut w.buf, entry, w.opts.separator, w.opts.always_write_freq_passno)
+    w.buf.push_str(w.opts.line_ending.as_str())
+}
+
+/// Write an entire [[FstabDoc]] into `w`.
+pub fn FstabWriter.write_doc(mut w: FstabWriter, doc: FstabDoc) {
+    let eol: str = w.opts.line_ending.as_str()
+    let total: u64 = doc.lines.len()
+
+    // Precompute column widths when aligned formatting is requested.
+    let w0: u64 = 0u64
+    let w1: u64 = 0u64
+    let w2: u64 = 0u64
+    let w3: u64 = 0u64
+    if w.opts.align_columns {
+        let i: u64 = 0u64
+        while i < total {
+            if doc.lines[i] is .Entry { entry, .. } {
+                let s0: str = escape_field(entry.spec.to_raw_str())
+                let s1: str = escape_field(entry.mountpoint)
+                let s2: str = escape_field(entry.vfs_type)
+                let ob: std.bytes.Bytes = std.bytes.Bytes.new()
+                format_options_into(mut ob, entry.options)
+                if s0.len() > w0 { w0 = s0.len() }
+                if s1.len() > w1 { w1 = s1.len() }
+                if s2.len() > w2 { w2 = s2.len() }
+                if ob.len() > w3 { w3 = ob.len() }
+            }
+            i += 1u64
+        }
+    }
+
+    let i: u64 = 0u64
+    while i < total {
+        match doc.lines[i] {
+            .Blank { raw, .. } => {
+                if w.opts.preserve_raw_lines {
+                    w.buf.push_str(raw)
+                }
+            },
+            .Comment { raw, .. } => {
+                w.buf.push_str(raw)
+            },
+            .Entry { entry, raw } => {
+                if w.opts.preserve_raw_lines && !w.opts.align_columns && raw is .Some(raw_text) {
+                    w.buf.push_str(raw_text)
+                } else if w.opts.align_columns {
+                    let s0: str = escape_field(entry.spec.to_raw_str())
+                    let s1: str = escape_field(entry.mountpoint)
+                    let s2: str = escape_field(entry.vfs_type)
+                    let ob: std.bytes.Bytes = std.bytes.Bytes.new()
+                    format_options_into(mut ob, entry.options)
+                    let s3: str = ob.into_str_lossy()
+
+                    w.buf.push_str(s0)
+                    push_spaces(mut w.buf, (w0 - s0.len()) + 2u64)
+                    w.buf.push_str(s1)
+                    push_spaces(mut w.buf, (w1 - s1.len()) + 2u64)
+                    w.buf.push_str(s2)
+                    push_spaces(mut w.buf, (w2 - s2.len()) + 2u64)
+                    w.buf.push_str(s3)
+                    if w.opts.always_write_freq_passno || entry.dump_freq != 0u16 || entry.passno != 0u16 {
+                        push_spaces(mut w.buf, (w3 - s3.len()) + 2u64)
+                        w.buf.push_u64(entry.dump_freq.to_u64())
+                        push_spaces(mut w.buf, 2u64)
+                        w.buf.push_u64(entry.passno.to_u64())
+                    }
+                } else {
+                    write_entry_bytes(mut w.buf, entry, w.opts.separator, w.opts.always_write_freq_passno)
+                }
+            },
+        }
+        let is_last: bool = (i + 1u64) == total
+        if !is_last || doc.trailing_newline {
+            w.buf.push_str(eol)
+        }
+        i += 1u64
+    }
+}
+
+/// Borrow the bytes written so far.
+@inline
+pub fn FstabWriter.as_bytes(w: FstabWriter) -> [u8] from { w } {
+    w.buf.view_of()
+}
+
+/// Consume `w` and return the formatted `/etc/fstab` string.
+pub fn FstabWriter.into_str(move w: FstabWriter) -> str {
+    w.buf.into_str_lossy()
+}
+
+/// Format a single [[FsEntry]] into a canonical `/etc/fstab` line (without trailing newline).
+pub fn format_entry(entry: FsEntry) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64)
+    write_entry_bytes(mut out, entry, 0x09u8, true)
+    out.into_str_lossy()
+}
+
+/// Serialize `doc` using its detected `line_ending` and lossless preservation of untouched lines.
+pub fn to_fstab(doc: FstabDoc) -> str {
+    let opts: WriteOptions = WriteOptions {
+        separator: 0x09u8,
+        line_ending: doc.line_ending,
+        preserve_raw_lines: true,
+        align_columns: false,
+        always_write_freq_passno: true,
+    }
+    to_fstab_with(doc, opts)
+}
+
+/// Serialize `doc` with explicit [[WriteOptions]].
+pub fn to_fstab_with(doc: FstabDoc, opts: WriteOptions) -> str {
+    let w: FstabWriter = FstabWriter.with_options(opts)
+    w.write_doc(doc)
+    w.into_str()
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation Stack-Buffer Writers (`@budget(max_heap_allocs: 0)`)
+// ---------------------------------------------------------------------------
+
+/// Write decimal `u16` directly into `dst[pos..]` with 0 heap allocations.
+priv fn write_u16_into(val: u16, mut dst: [u8], pos: u64) -> u64 fails { FstabError } {
+    let cap: u64 = dst.len()
+    let tmp: [u8; 5] = [0u8; 5]
+    let len: u64 = 0u64
+    let v: u16 = val
+    if v == 0u16 {
+        tmp[0u64] = 0x30u8
+        len = 1u64
+    } else {
+        while v > 0u16 {
+            let d: u8 = (v % 10u16).to_u8()
+            tmp[len] = 0x30u8 + d
+            len += 1u64
+            v = v / 10u16
+        }
+    }
+    if pos + len > cap {
+        fail .BufferTooSmall { needed: pos + len, capacity: cap }
+    }
+    let i: u64 = 0u64
+    while i < len {
+        dst[pos + i] = tmp[len - 1u64 - i]
+        i += 1u64
+    }
+    pos + len
+}
+
+/// Append raw bytes `src` into `dst[pos..]` with bounds check and 0 heap allocations.
+priv fn push_raw_into(src: [u8], mut dst: [u8], pos: u64) -> u64 fails { FstabError } {
+    let n: u64 = src.len()
+    let cap: u64 = dst.len()
+    if pos + n > cap {
+        fail .BufferTooSmall { needed: pos + n, capacity: cap }
+    }
+    let i: u64 = 0u64
+    while i < n {
+        dst[pos + i] = src[i]
+        i += 1u64
+    }
+    pos + n
+}
+
+/// Append a single byte `b` into `dst[pos..]` with bounds check and 0 heap allocations.
+@inline(always)
+priv fn push_byte_into(b: u8, mut dst: [u8], pos: u64) -> u64 fails { FstabError } {
+    if pos >= dst.len() {
+        fail .BufferTooSmall { needed: pos + 1u64, capacity: dst.len() }
+    }
+    dst[pos] = b
+    pos + 1u64
+}
+
+/// Append an `fstab(5)`-escaped field `src` into `dst[pos..]` with 0 heap allocations.
+priv fn push_escaped_into(src: [u8], mut dst: [u8], pos: u64) -> u64 fails { FstabError } {
+    let cap: u64 = dst.len()
+    if pos > cap {
+        fail .BufferTooSmall { needed: pos, capacity: cap }
+    }
+    let written: u64 = escape_field_into(src, mut dst[pos..cap])?
+    pos + written
+}
+
+/// Append line ending (`\n` or `\r\n`) into `dst[pos..]`.
+priv fn push_eol_into(le: LineEnding, mut dst: [u8], pos: u64) -> u64 fails { FstabError } {
+    match le {
+        .Lf => push_byte_into(0x0Au8, mut dst, pos)?,
+        .CrLf => {
+            let p1: u64 = push_byte_into(0x0Du8, mut dst, pos)?
+            push_byte_into(0x0Au8, mut dst, p1)?
+        },
+    }
+}
+
+/// Zero-allocation canonical serialization of one `/etc/fstab` entry into `dst`.
+///
+/// Escapes `spec`, `mountpoint`, `vfs_type`, and `options` using canonical octal sequences
+/// (`\040`, `\011`, `\012`, `\134`), appends `dump_freq`, `passno`, and the configured
+/// line ending. Returns total bytes written.
+pub fn write_entry_into(
+    spec: [u8],
+    mountpoint: [u8],
+    vfs_type: [u8],
+    options: [u8],
+    dump_freq: u16,
+    passno: u16,
+    opts: WriteOptions,
+    mut dst: [u8],
+) -> u64 fails { FstabError } {
+    let pos: u64 = push_escaped_into(spec, mut dst, 0u64)?
+    pos = push_byte_into(opts.separator, mut dst, pos)?
+    pos = push_escaped_into(mountpoint, mut dst, pos)?
+    pos = push_byte_into(opts.separator, mut dst, pos)?
+    pos = push_escaped_into(vfs_type, mut dst, pos)?
+    pos = push_byte_into(opts.separator, mut dst, pos)?
+    if options.is_empty() {
+        pos = push_raw_into("defaults", mut dst, pos)?
+    } else {
+        pos = push_escaped_into(options, mut dst, pos)?
+    }
+    if opts.always_write_freq_passno || dump_freq != 0u16 || passno != 0u16 {
+        pos = push_byte_into(opts.separator, mut dst, pos)?
+        pos = write_u16_into(dump_freq, mut dst, pos)?
+        pos = push_byte_into(opts.separator, mut dst, pos)?
+        pos = write_u16_into(passno, mut dst, pos)?
+    }
+    push_eol_into(opts.line_ending, mut dst, pos)?
+}
+
+/// Zero-allocation serialization of an [[FsSpec]] directly into `dst[pos..]`.
+priv fn write_spec_escaped_into(spec: FsSpec, mut dst: [u8], pos: u64) -> u64 fails { FstabError } {
+    match spec {
+        .Device { path } => push_escaped_into(path, mut dst, pos)?,
+        .Uuid { value } => {
+            let p1: u64 = push_raw_into("UUID=", mut dst, pos)?
+            push_escaped_into(value, mut dst, p1)?
+        },
+        .Label { value } => {
+            let p1: u64 = push_raw_into("LABEL=", mut dst, pos)?
+            push_escaped_into(value, mut dst, p1)?
+        },
+        .PartUuid { value } => {
+            let p1: u64 = push_raw_into("PARTUUID=", mut dst, pos)?
+            push_escaped_into(value, mut dst, p1)?
+        },
+        .PartLabel { value } => {
+            let p1: u64 = push_raw_into("PARTLABEL=", mut dst, pos)?
+            push_escaped_into(value, mut dst, p1)?
+        },
+        .Id { value } => {
+            let p1: u64 = push_raw_into("ID=", mut dst, pos)?
+            push_escaped_into(value, mut dst, p1)?
+        },
+        .Path { value } => {
+            let p1: u64 = push_raw_into("PATH=", mut dst, pos)?
+            push_escaped_into(value, mut dst, p1)?
+        },
+        .Nfs { host, export } => {
+            let p1: u64 = push_escaped_into(host, mut dst, pos)?
+            let p2: u64 = push_byte_into(0x3Au8, mut dst, p1)?
+            push_escaped_into(export, mut dst, p2)?
+        },
+        .Cifs { host, share } => {
+            let p1: u64 = push_raw_into("//", mut dst, pos)?
+            let p2: u64 = push_escaped_into(host, mut dst, p1)?
+            if !share.is_empty() {
+                let p3: u64 = push_byte_into(0x2Fu8, mut dst, p2)?
+                push_escaped_into(share, mut dst, p3)?
+            } else {
+                p2
+            }
+        },
+        .Pseudo { name } => push_escaped_into(name, mut dst, pos)?,
+        .Other { raw } => push_escaped_into(raw, mut dst, pos)?,
+    }
+}
+
+/// Zero-allocation serialization of an existing [[FstabDoc]] into a caller-supplied `[u8]` buffer.
+/// Executes with **0 heap allocations** (`@budget(max_heap_allocs: 0)`).
+pub fn write_fstab_into(doc: FstabDoc, opts: WriteOptions, mut dst: [u8]) -> u64 fails { FstabError } {
+    let pos: u64 = 0u64
+    let total: u64 = doc.lines.len()
+    let i: u64 = 0u64
+    while i < total {
+        match doc.lines[i] {
+            .Blank { raw, .. } => {
+                if opts.preserve_raw_lines {
+                    pos = push_raw_into(raw, mut dst, pos)?
+                }
+            },
+            .Comment { raw, .. } => {
+                pos = push_raw_into(raw, mut dst, pos)?
+            },
+            .Entry { entry, raw } => {
+                if opts.preserve_raw_lines && raw is .Some(raw_text) {
+                    pos = push_raw_into(raw_text, mut dst, pos)?
+                } else {
+                    pos = write_spec_escaped_into(entry.spec, mut dst, pos)?
+                    pos = push_byte_into(opts.separator, mut dst, pos)?
+                    pos = push_escaped_into(entry.mountpoint, mut dst, pos)?
+                    pos = push_byte_into(opts.separator, mut dst, pos)?
+                    pos = push_escaped_into(entry.vfs_type, mut dst, pos)?
+                    pos = push_byte_into(opts.separator, mut dst, pos)?
+                    if entry.options.is_empty() {
+                        pos = push_raw_into("defaults", mut dst, pos)?
+                    } else {
+                        let j: u64 = 0u64
+                        while j < entry.options.len() {
+                            if j > 0u64 {
+                                pos = push_byte_into(0x2Cu8, mut dst, pos)?
+                            }
+                            match entry.options[j] {
+                                .Flag { name } => {
+                                    pos = push_escaped_into(name, mut dst, pos)?
+                                },
+                                .KeyValue { key, value } => {
+                                    pos = push_escaped_into(key, mut dst, pos)?
+                                    pos = push_byte_into(0x3Du8, mut dst, pos)?
+                                    let has_comma: bool = std.bytes.find_byte(value, 0u64, value.len(), 0x2Cu8) < value.len()
+                                    if has_comma {
+                                        pos = push_byte_into(0x22u8, mut dst, pos)?
+                                        pos = push_escaped_into(value, mut dst, pos)?
+                                        pos = push_byte_into(0x22u8, mut dst, pos)?
+                                    } else {
+                                        pos = push_escaped_into(value, mut dst, pos)?
+                                    }
+                                },
+                            }
+                            j += 1u64
+                        }
+                    }
+                    if opts.always_write_freq_passno || entry.dump_freq != 0u16 || entry.passno != 0u16 {
+                        pos = push_byte_into(opts.separator, mut dst, pos)?
+                        pos = write_u16_into(entry.dump_freq, mut dst, pos)?
+                        pos = push_byte_into(opts.separator, mut dst, pos)?
+                        pos = write_u16_into(entry.passno, mut dst, pos)?
+                    }
+                }
+            },
+        }
+        let is_last: bool = (i + 1u64) == total
+        if !is_last || doc.trailing_newline {
+            pos = push_eol_into(opts.line_ending, mut dst, pos)?
+        }
+        i += 1u64
+    }
+    pos
+}

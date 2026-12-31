@@ -1,0 +1,801 @@
+/// Domain model for Linux/Unix `/etc/fstab` (`fstab(5)`):
+/// - `FsSpec` / `FsSpecKind`: `Device`, `Uuid`, `Label`, `PartUuid`, `PartLabel`,
+///   `Id`, `Path`, `Nfs`, `Cifs`, `Pseudo`, `Other`
+/// - `MountOption`: `Flag` / `KeyValue`
+/// - `FsEntry`, `FstabLine` (`Blank`, `Comment`, `Entry`), `FstabDoc` (lossless editing)
+/// - `ValidationSeverity`, `ValidationKind`, `ValidationIssue`
+namespace fstab_table
+
+/// Zero-allocation classifier tag for field 1 (`fs_spec`).
+@derive(Copy, Eq, Show)
+pub enum FsSpecKind {
+    /// Block device path (`/dev/sda1`, `/dev/mapper/...`, `/dev/disk/by-uuid/...`).
+    Device
+    /// Filesystem UUID tag (`UUID=...`).
+    Uuid
+    /// Filesystem label tag (`LABEL=...`).
+    Label
+    /// GPT partition UUID tag (`PARTUUID=...`).
+    PartUuid
+    /// GPT partition label tag (`PARTLABEL=...`).
+    PartLabel
+    /// Hardware block device ID tag (`ID=...`).
+    Id
+    /// Hardware path tag (`PATH=...`).
+    Path
+    /// NFS export (`host:/path` or `[ipv6]:/path`).
+    Nfs
+    /// CIFS / SMB network share (`//host/share`).
+    Cifs
+    /// Pseudo-filesystem keyword (`tmpfs`, `proc`, `sysfs`, `overlay`, `none`, ...).
+    Pseudo
+    /// Any other unrecognized specifier string.
+    Other
+}
+
+/// Return `true` when `raw` matches a known Linux pseudo-filesystem keyword.
+@inline
+pub fn is_pseudo_fs_keyword(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n < 3u64 || n > 12u64 {
+        return false
+    }
+    let b0: u8 = raw[0u64]
+    if b0 == 0x74u8 {
+        // 't': tmpfs, tracefs
+        std.bytes.eq(raw, "tmpfs") || std.bytes.eq(raw, "tracefs")
+    } else if b0 == 0x70u8 {
+        // 'p': proc, pstore, pipefs, procfs
+        std.bytes.eq(raw, "proc")
+            || std.bytes.eq(raw, "pstore")
+            || std.bytes.eq(raw, "pipefs")
+            || std.bytes.eq(raw, "procfs")
+    } else if b0 == 0x73u8 {
+        // 's': sysfs, securityfs, shm, sockfs, swap
+        std.bytes.eq(raw, "sysfs")
+            || std.bytes.eq(raw, "securityfs")
+            || std.bytes.eq(raw, "shm")
+            || std.bytes.eq(raw, "sockfs")
+            || std.bytes.eq(raw, "swap")
+    } else if b0 == 0x64u8 {
+        // 'd': devpts, devtmpfs, debugfs, devshm
+        std.bytes.eq(raw, "devpts")
+            || std.bytes.eq(raw, "devtmpfs")
+            || std.bytes.eq(raw, "debugfs")
+            || std.bytes.eq(raw, "devshm")
+    } else if b0 == 0x6Fu8 {
+        // 'o': overlay, overlayfs
+        std.bytes.eq(raw, "overlay") || std.bytes.eq(raw, "overlayfs")
+    } else if b0 == 0x6Eu8 {
+        // 'n': none
+        std.bytes.eq(raw, "none")
+    } else if b0 == 0x63u8 {
+        // 'c': cgroup, cgroup2, configfs
+        std.bytes.eq(raw, "cgroup")
+            || std.bytes.eq(raw, "cgroup2")
+            || std.bytes.eq(raw, "configfs")
+    } else if b0 == 0x6Du8 {
+        // 'm': mqueue
+        std.bytes.eq(raw, "mqueue")
+    } else if b0 == 0x68u8 {
+        // 'h': hugetlbfs
+        std.bytes.eq(raw, "hugetlbfs")
+    } else if b0 == 0x75u8 {
+        // 'u': udev
+        std.bytes.eq(raw, "udev")
+    } else if b0 == 0x62u8 {
+        // 'b': bpf, binfmt_misc, bdev
+        std.bytes.eq(raw, "bpf")
+            || std.bytes.eq(raw, "binfmt_misc")
+            || std.bytes.eq(raw, "bdev")
+    } else if b0 == 0x65u8 {
+        // 'e': efivarfs
+        std.bytes.eq(raw, "efivarfs")
+    } else if b0 == 0x66u8 {
+        // 'f': fusectl
+        std.bytes.eq(raw, "fusectl")
+    } else if b0 == 0x72u8 {
+        // 'r': ramfs, run
+        std.bytes.eq(raw, "ramfs") || std.bytes.eq(raw, "run")
+    } else if b0 == 0x61u8 {
+        // 'a': autofs
+        std.bytes.eq(raw, "autofs")
+    } else {
+        false
+    }
+}
+
+/// Zero-allocation classifier for a decoded `fs_spec` byte slice.
+pub fn classify_spec_bytes(raw: [u8]) -> FsSpecKind {
+    let n: u64 = raw.len()
+    if n == 0u64 {
+        return .Other
+    }
+    let b0: u8 = raw[0u64]
+    // CIFS: `//host/share` vs block device: `/dev/...`
+    if b0 == 0x2Fu8 {
+        if n >= 2u64 && raw[1u64] == 0x2Fu8 {
+            return .Cifs
+        }
+        return .Device
+    }
+    // Tag prefixes (case-insensitive per mount(8)):
+    // `UUID=`, `LABEL=`, `PARTUUID=`, `PARTLABEL=`, `ID=`, `PATH=`
+    if n >= 5u64 && std.bytes.eq_ignore_ascii_case(raw, 0u64, 5u64, "UUID=") {
+        return .Uuid
+    }
+    if n >= 6u64 && std.bytes.eq_ignore_ascii_case(raw, 0u64, 6u64, "LABEL=") {
+        return .Label
+    }
+    if n >= 9u64 && std.bytes.eq_ignore_ascii_case(raw, 0u64, 9u64, "PARTUUID=") {
+        return .PartUuid
+    }
+    if n >= 10u64 && std.bytes.eq_ignore_ascii_case(raw, 0u64, 10u64, "PARTLABEL=") {
+        return .PartLabel
+    }
+    if n >= 3u64 && std.bytes.eq_ignore_ascii_case(raw, 0u64, 3u64, "ID=") {
+        return .Id
+    }
+    if n >= 5u64 && std.bytes.eq_ignore_ascii_case(raw, 0u64, 5u64, "PATH=") {
+        return .Path
+    }
+    // Bracketed IPv6 NFS: `[::1]:/export`
+    if b0 == 0x5Bu8 {
+        let close: u64 = std.bytes.find_byte(raw, 1u64, n, 0x5Du8)
+        if close + 1u64 < n && raw[close + 1u64] == 0x3Au8 {
+            return .Nfs
+        }
+    }
+    // Standard NFS: `host:/path` (colon after non-empty host)
+    let colon: u64 = std.bytes.find_byte(raw, 0u64, n, 0x3Au8)
+    if colon > 0u64 && colon < n {
+        return .Nfs
+    }
+    if is_pseudo_fs_keyword(raw) {
+        return .Pseudo
+    }
+    .Other
+}
+
+/// Typed representation of field 1 (`fs_spec`) in an `/etc/fstab` entry.
+@derive(Eq, Show)
+pub enum FsSpec {
+    /// Block device path: `/dev/sda1`, `/dev/mapper/vg0-root`, `/dev/disk/by-uuid/...`.
+    Device { pub path: str }
+    /// Filesystem UUID: `UUID=378f3c86-...`.
+    Uuid { pub value: str }
+    /// Filesystem label: `LABEL=DATA`.
+    Label { pub value: str }
+    /// GPT partition UUID: `PARTUUID=...`.
+    PartUuid { pub value: str }
+    /// GPT partition label: `PARTLABEL=...`.
+    PartLabel { pub value: str }
+    /// Hardware device ID: `ID=...`.
+    Id { pub value: str }
+    /// Hardware device path: `PATH=...`.
+    Path { pub value: str }
+    /// NFS export: `host:/export` or `[::1]:/export`.
+    Nfs { pub host: str, pub export: str }
+    /// CIFS/SMB share: `//host/share`.
+    Cifs { pub host: str, pub share: str }
+    /// Pseudo-filesystem keyword: `tmpfs`, `proc`, `sysfs`, `overlay`, `none`, ...
+    Pseudo { pub name: str }
+    /// Any other source specifier preserved verbatim.
+    Other { pub raw: str }
+}
+
+/// Parse an already-unescaped `fs_spec` string into a typed [[FsSpec]].
+pub fn FsSpec.parse(raw: str) -> FsSpec {
+    let n: u64 = raw.len()
+    let kind: FsSpecKind = classify_spec_bytes(raw)
+    match kind {
+        .Device => .Device { path: raw.clone() },
+        .Uuid => .Uuid { value: raw[5u64..n].clone() },
+        .Label => .Label { value: raw[6u64..n].clone() },
+        .PartUuid => .PartUuid { value: raw[9u64..n].clone() },
+        .PartLabel => .PartLabel { value: raw[10u64..n].clone() },
+        .Id => .Id { value: raw[3u64..n].clone() },
+        .Path => .Path { value: raw[5u64..n].clone() },
+        .Nfs => {
+            if n > 0u64 && raw.byte(0u64) == 0x5Bu8 {
+                let close: u64 = std.bytes.find_byte(raw, 1u64, n, 0x5Du8)
+                let host: str = raw[0u64..(close + 1u64)].clone()
+                let export: str = raw[(close + 2u64)..n].clone()
+                .Nfs { host: host, export: export }
+            } else {
+                let colon: u64 = std.bytes.find_byte(raw, 0u64, n, 0x3Au8)
+                let host: str = raw[0u64..colon].clone()
+                let export: str = raw[(colon + 1u64)..n].clone()
+                .Nfs { host: host, export: export }
+            }
+        },
+        .Cifs => {
+            // `//host/share...`
+            let rest_start: u64 = 2u64
+            let slash: u64 = std.bytes.find_byte(raw, rest_start, n, 0x2Fu8)
+            if slash < n {
+                let host: str = raw[rest_start..slash].clone()
+                let share: str = raw[(slash + 1u64)..n].clone()
+                .Cifs { host: host, share: share }
+            } else {
+                .Cifs { host: raw[rest_start..n].clone(), share: "" }
+            }
+        },
+        .Pseudo => .Pseudo { name: raw.clone() },
+        .Other => .Other { raw: raw.clone() },
+    }
+}
+
+/// Return the [[FsSpecKind]] tag of `s`.
+@inline
+pub fn FsSpec.kind(s: FsSpec) -> FsSpecKind {
+    match s {
+        .Device { .. } => .Device,
+        .Uuid { .. } => .Uuid,
+        .Label { .. } => .Label,
+        .PartUuid { .. } => .PartUuid,
+        .PartLabel { .. } => .PartLabel,
+        .Id { .. } => .Id,
+        .Path { .. } => .Path,
+        .Nfs { .. } => .Nfs,
+        .Cifs { .. } => .Cifs,
+        .Pseudo { .. } => .Pseudo,
+        .Other { .. } => .Other,
+    }
+}
+
+/// Return `true` if `s` is a tag specifier (`UUID=`, `LABEL=`, `PARTUUID=`, `PARTLABEL=`, `ID=`, `PATH=`).
+@inline
+pub fn FsSpec.is_tag(s: FsSpec) -> bool {
+    match s {
+        .Uuid { .. }
+        | .Label { .. }
+        | .PartUuid { .. }
+        | .PartLabel { .. }
+        | .Id { .. }
+        | .Path { .. } => true,
+        _ => false,
+    }
+}
+
+/// Return `true` if `s` is a network mount specifier (`Nfs` or `Cifs`).
+@inline
+pub fn FsSpec.is_network(s: FsSpec) -> bool {
+    match s {
+        .Nfs { .. } | .Cifs { .. } => true,
+        _ => false,
+    }
+}
+
+/// Return `true` if `s` is a pseudo-filesystem specifier.
+@inline
+pub fn FsSpec.is_pseudo(s: FsSpec) -> bool {
+    s is .Pseudo { .. }
+}
+
+/// Format `s` into its unescaped raw `fs_spec` string (e.g., `"UUID=..."`, `"//host/share"`).
+pub fn FsSpec.to_raw_str(s: FsSpec) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    match s {
+        .Device { path } => out.push_str(path),
+        .Uuid { value } => {
+            out.push_str("UUID=")
+            out.push_str(value)
+        },
+        .Label { value } => {
+            out.push_str("LABEL=")
+            out.push_str(value)
+        },
+        .PartUuid { value } => {
+            out.push_str("PARTUUID=")
+            out.push_str(value)
+        },
+        .PartLabel { value } => {
+            out.push_str("PARTLABEL=")
+            out.push_str(value)
+        },
+        .Id { value } => {
+            out.push_str("ID=")
+            out.push_str(value)
+        },
+        .Path { value } => {
+            out.push_str("PATH=")
+            out.push_str(value)
+        },
+        .Nfs { host, export } => {
+            out.push_str(host)
+            out.push_byte(0x3Au8)
+            out.push_str(export)
+        },
+        .Cifs { host, share } => {
+            out.push_str("//")
+            out.push_str(host)
+            if !share.is_empty() {
+                out.push_byte(0x2Fu8)
+                out.push_str(share)
+            }
+        },
+        .Pseudo { name } => out.push_str(name),
+        .Other { raw } => out.push_str(raw),
+    }
+    out.into_str_lossy()
+}
+
+/// Single mount option inside field 4 (`fs_mntops`).
+@derive(Eq, Show)
+pub enum MountOption {
+    /// Boolean flag option without `=` (e.g., `defaults`, `noatime`, `ro`, `_netdev`).
+    Flag { pub name: str }
+    /// Key-value option with `=` (e.g., `errors=remount-ro`, `size=16G`, `uid=1000`).
+    KeyValue { pub key: str, pub value: str }
+}
+
+/// Construct a [[MountOption.Flag]].
+pub fn MountOption.flag(name: str) -> MountOption {
+    .Flag { name: name.clone() }
+}
+
+/// Construct a [[MountOption.KeyValue]].
+pub fn MountOption.kv(key: str, value: str) -> MountOption {
+    .KeyValue { key: key.clone(), value: value.clone() }
+}
+
+/// Return the option name/key.
+pub fn MountOption.name(opt: MountOption) -> str {
+    match opt {
+        .Flag { name } => name.clone(),
+        .KeyValue { key, .. } => key.clone(),
+    }
+}
+
+/// Return `.Some(value)` for `KeyValue` options, or `.None` for `Flag` options.
+pub fn MountOption.value(opt: MountOption) -> Option<str> {
+    match opt {
+        .Flag { .. } => .None,
+        .KeyValue { value, .. } => .Some(value.clone()),
+    }
+}
+
+/// Format a [[MountOption]] into its unescaped `name` or `key=value` text.
+/// Quotes `value` with `"..."` when it contains a comma `,`.
+pub fn MountOption.to_raw_str(opt: MountOption) -> str {
+    match opt {
+        .Flag { name } => name.clone(),
+        .KeyValue { key, value } => {
+            let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(key.len() + value.len() + 3u64)
+            out.push_str(key)
+            out.push_byte(0x3Du8)
+            let has_comma: bool = std.bytes.find_byte(value, 0u64, value.len(), 0x2Cu8) < value.len()
+            if has_comma {
+                out.push_byte(0x22u8)
+                out.push_str(value)
+                out.push_byte(0x22u8)
+            } else {
+                out.push_str(value)
+            }
+            out.into_str_lossy()
+        },
+    }
+}
+
+/// Parsed owned `/etc/fstab` entry representing all 6 `fstab(5)` columns.
+@derive(Eq, Show)
+pub struct FsEntry {
+    /// Field 1 (`fs_spec`): device, tag, network export, or pseudo-filesystem.
+    pub spec: FsSpec
+    /// Field 2 (`fs_file`): mountpoint path (or `none` / `swap`).
+    pub mountpoint: str
+    /// Field 3 (`fs_vfstype`): filesystem type (`ext4`, `xfs`, `btrfs`, `nfs4`, `tmpfs`, ...).
+    pub vfs_type: str
+    /// Field 4 (`fs_mntops`): ordered mount options.
+    pub options: Vec<MountOption>
+    /// Field 5 (`fs_freq`): `dump(8)` frequency (default `0`).
+    pub dump_freq: u16
+    /// Field 6 (`fs_passno`): `fsck(8)` pass order (default `0`).
+    pub passno: u16
+    /// 1-based line number in the parsed document (`0` if constructed programmatically).
+    pub line: u64
+}
+
+/// Construct a new [[FsEntry]] with `line: 0`.
+pub fn FsEntry.new(
+    move spec: FsSpec,
+    mountpoint: str,
+    vfs_type: str,
+    move options: Vec<MountOption>,
+    dump_freq: u16,
+    passno: u16,
+) -> FsEntry {
+    FsEntry {
+        spec: spec,
+        mountpoint: mountpoint.clone(),
+        vfs_type: vfs_type.clone(),
+        options: options,
+        dump_freq: dump_freq,
+        passno: passno,
+        line: 0u64,
+    }
+}
+
+/// Return `true` when `e.options` contains a flag or key-value option named `name`.
+pub fn FsEntry.has_option(e: FsEntry, name: str) -> bool {
+    let i: u64 = 0u64
+    while i < e.options.len() {
+        match e.options[i] {
+            .Flag { name: n } => if n == name { return true },
+            .KeyValue { key, .. } => if key == name { return true },
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Return the value of the last occurrence of option `key` (per `mount(8)` last-option-wins).
+pub fn FsEntry.get_option(e: FsEntry, key: str) -> Option<str> {
+    let i: u64 = e.options.len()
+    while i > 0u64 {
+        i -= 1u64
+        match e.options[i] {
+            .Flag { name } => if name == key { return .None },
+            .KeyValue { key: k, value } => if k == key { return .Some(value.clone()) },
+        }
+    }
+    .None
+}
+
+/// Set or append a mount option (replacing any existing option with the same name).
+pub fn FsEntry.set_option(mut e: FsEntry, move opt: MountOption) {
+    let target: str = opt.name()
+    let kept: Vec<MountOption> = Vec.with_capacity<MountOption>(e.options.len() + 1u64)
+    let i: u64 = 0u64
+    while i < e.options.len() {
+        let cur_name: str = e.options[i].name()
+        if cur_name != target {
+            kept.push(e.options[i].clone())
+        }
+        i += 1u64
+    }
+    kept.push(move opt)
+    e.options = kept
+}
+
+/// Remove all occurrences of mount option `name`. Returns `true` if at least one was removed.
+pub fn FsEntry.remove_option(mut e: FsEntry, name: str) -> bool {
+    let kept: Vec<MountOption> = Vec.with_capacity<MountOption>(e.options.len())
+    let removed: bool = false
+    let i: u64 = 0u64
+    while i < e.options.len() {
+        let cur_name: str = e.options[i].name()
+        if cur_name == name {
+            removed = true
+        } else {
+            kept.push(e.options[i].clone())
+        }
+        i += 1u64
+    }
+    if removed {
+        e.options = kept
+    }
+    removed
+}
+
+/// Return `true` when this entry resolves to read-only (`ro` after any `rw`/`defaults`).
+pub fn FsEntry.is_readonly(e: FsEntry) -> bool {
+    let i: u64 = e.options.len()
+    while i > 0u64 {
+        i -= 1u64
+        match e.options[i] {
+            .Flag { name } => {
+                if name == "ro" {
+                    return true
+                }
+                if name == "rw" || name == "defaults" {
+                    return false
+                }
+            },
+            .KeyValue { .. } => {},
+        }
+    }
+    false
+}
+
+/// Return `true` when `vfs_type == "swap"`.
+@inline
+pub fn FsEntry.is_swap(e: FsEntry) -> bool {
+    e.vfs_type == "swap"
+}
+
+/// Return `true` when `mountpoint == "/"`.
+@inline
+pub fn FsEntry.is_root(e: FsEntry) -> bool {
+    e.mountpoint == "/"
+}
+
+/// Return `true` if the entry represents a network filesystem (by `spec`, `vfs_type`, or `_netdev`).
+pub fn FsEntry.is_network(e: FsEntry) -> bool {
+    if e.spec.is_network() || e.has_option("_netdev") {
+        return true
+    }
+    let t: str = e.vfs_type.clone()
+    t == "nfs"
+        || t == "nfs4"
+        || t == "cifs"
+        || t == "smb"
+        || t == "smb3"
+        || t == "smbfs"
+        || t == "glusterfs"
+        || t == "ceph"
+        || t == "lustre"
+        || t == "afs"
+}
+
+/// A single logical line in a lossless [[FstabDoc]].
+@derive(Eq, Show)
+pub enum FstabLine {
+    /// Blank or whitespace-only line preserved verbatim.
+    Blank { pub raw: str, pub line: u64 }
+    /// `#` comment line preserved verbatim (including original indentation).
+    Comment { pub raw: str, pub line: u64 }
+    /// Parsed filesystem table entry, optionally keeping its original untouched raw line.
+    Entry { pub entry: FsEntry, pub raw: Option<str> }
+}
+
+/// Lossless `/etc/fstab` document preserving exact order, comments, blank lines,
+/// and untouched entry formatting.
+@derive(Eq, Show)
+pub struct FstabDoc {
+    /// Ordered lines in the file.
+    pub lines: Vec<FstabLine>
+    /// Detected or configured line-ending style.
+    pub line_ending: LineEnding
+    /// Whether the original document ended with a trailing newline.
+    pub trailing_newline: bool
+}
+
+/// Construct an empty [[FstabDoc]] with Unix LF endings.
+pub fn FstabDoc.new() -> FstabDoc {
+    FstabDoc {
+        lines: [],
+        line_ending: .Lf,
+        trailing_newline: true,
+    }
+}
+
+/// Count parsed entries in `doc`.
+pub fn FstabDoc.entry_count(doc: FstabDoc) -> u64 {
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < doc.lines.len() {
+        if doc.lines[i] is .Entry { .. } {
+            count += 1u64
+        }
+        i += 1u64
+    }
+    count
+}
+
+/// Count comment lines in `doc`.
+pub fn FstabDoc.comment_count(doc: FstabDoc) -> u64 {
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < doc.lines.len() {
+        if doc.lines[i] is .Comment { .. } {
+            count += 1u64
+        }
+        i += 1u64
+    }
+    count
+}
+
+/// Count blank lines in `doc`.
+pub fn FstabDoc.blank_count(doc: FstabDoc) -> u64 {
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < doc.lines.len() {
+        if doc.lines[i] is .Blank { .. } {
+            count += 1u64
+        }
+        i += 1u64
+    }
+    count
+}
+
+/// Extract cloned copies of all [[FsEntry]] items in document order.
+pub fn FstabDoc.entries(doc: FstabDoc) -> Vec<FsEntry> {
+    let out: Vec<FsEntry> = Vec.with_capacity<FsEntry>(doc.lines.len())
+    let i: u64 = 0u64
+    while i < doc.lines.len() {
+        if doc.lines[i] is .Entry { entry, .. } {
+            out.push(entry.clone())
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Find the first entry matching `mountpoint`.
+pub fn FstabDoc.find_by_mountpoint(doc: FstabDoc, mountpoint: str) -> Option<FsEntry> {
+    let i: u64 = 0u64
+    while i < doc.lines.len() {
+        if doc.lines[i] is .Entry { entry, .. } {
+            if entry.mountpoint == mountpoint {
+                return .Some(entry.clone())
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Find the first entry whose unescaped `fs_spec` string equals `raw_spec`.
+pub fn FstabDoc.find_by_spec(doc: FstabDoc, raw_spec: str) -> Option<FsEntry> {
+    let i: u64 = 0u64
+    while i < doc.lines.len() {
+        if doc.lines[i] is .Entry { entry, .. } {
+            if entry.spec.to_raw_str() == raw_spec {
+                return .Some(entry.clone())
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Append a new entry to the end of `doc`.
+pub fn FstabDoc.add_entry(mut doc: FstabDoc, move entry: FsEntry) {
+    doc.lines.push(.Entry { entry: entry, raw: .None })
+}
+
+/// Append a comment line to `doc` (automatically prefixes `# ` if `text` does not start with `#`).
+pub fn FstabDoc.add_comment(mut doc: FstabDoc, text: str) {
+    let raw: str = if text.starts_with("#") {
+        text.clone()
+    } else if text.is_empty() {
+        "#"
+    } else {
+        "# $text"
+    }
+    doc.lines.push(.Comment { raw: raw, line: 0u64 })
+}
+
+/// Append a blank line to `doc`.
+pub fn FstabDoc.add_blank(mut doc: FstabDoc) {
+    doc.lines.push(.Blank { raw: "", line: 0u64 })
+}
+
+/// Update the first entry with the same `mountpoint` in-place (preserving surrounding
+/// comments and blank lines), or append `entry` if not present.
+///
+/// Returns `true` when inserted as a new entry, or `false` when an existing entry was replaced.
+pub fn FstabDoc.upsert_by_mountpoint(mut doc: FstabDoc, move entry: FsEntry) -> bool {
+    let target: str = entry.mountpoint.clone()
+    let i: u64 = 0u64
+    while i < doc.lines.len() {
+        let matched: bool = match doc.lines[i] {
+            .Entry { entry: cur, .. } => cur.mountpoint == target,
+            _ => false,
+        }
+        if matched {
+            let _ = doc.lines.replace(i, .Entry { entry: entry, raw: .None }) catch {
+                std.NotFound { .. } => .Blank { raw: "", line: 0u64 },
+            }
+            return false
+        }
+        i += 1u64
+    }
+    doc.lines.push(.Entry { entry: entry, raw: .None })
+    true
+}
+
+/// Remove all entries matching `mountpoint` while preserving all comments and blank lines.
+/// Returns `true` if at least one entry was removed.
+pub fn FstabDoc.remove_by_mountpoint(mut doc: FstabDoc, mountpoint: str) -> bool {
+    let next_lines: Vec<FstabLine> = Vec.with_capacity<FstabLine>(doc.lines.len())
+    let removed: bool = false
+    let i: u64 = 0u64
+    while i < doc.lines.len() {
+        let should_drop: bool = match doc.lines[i] {
+            .Entry { entry, .. } => entry.mountpoint == mountpoint,
+            _ => false,
+        }
+        if should_drop {
+            removed = true
+        } else {
+            let cloned: FstabLine = match doc.lines[i] {
+                .Blank { raw, line } => .Blank { raw: raw.clone(), line: line },
+                .Comment { raw, line } => .Comment { raw: raw.clone(), line: line },
+                .Entry { entry, raw } => {
+                    let r: Option<str> = match raw {
+                        .Some(s) => .Some(s.clone()),
+                        .None => .None,
+                    }
+                    .Entry { entry: entry.clone(), raw: r }
+                },
+            }
+            next_lines.push(move cloned)
+        }
+        i += 1u64
+    }
+    if removed {
+        doc.lines = next_lines
+    }
+    removed
+}
+
+/// Remove all entries whose `fs_spec` string matches `raw_spec`.
+/// Returns `true` if at least one entry was removed.
+pub fn FstabDoc.remove_by_spec(mut doc: FstabDoc, raw_spec: str) -> bool {
+    let next_lines: Vec<FstabLine> = Vec.with_capacity<FstabLine>(doc.lines.len())
+    let removed: bool = false
+    let i: u64 = 0u64
+    while i < doc.lines.len() {
+        let should_drop: bool = match doc.lines[i] {
+            .Entry { entry, .. } => entry.spec.to_raw_str() == raw_spec,
+            _ => false,
+        }
+        if should_drop {
+            removed = true
+        } else {
+            let cloned: FstabLine = match doc.lines[i] {
+                .Blank { raw, line } => .Blank { raw: raw.clone(), line: line },
+                .Comment { raw, line } => .Comment { raw: raw.clone(), line: line },
+                .Entry { entry, raw } => {
+                    let r: Option<str> = match raw {
+                        .Some(s) => .Some(s.clone()),
+                        .None => .None,
+                    }
+                    .Entry { entry: entry.clone(), raw: r }
+                },
+            }
+            next_lines.push(move cloned)
+        }
+        i += 1u64
+    }
+    if removed {
+        doc.lines = next_lines
+    }
+    removed
+}
+
+/// Severity of a semantic diagnostic returned by [[validate_fstab]].
+@derive(Copy, Eq, Show)
+pub enum ValidationSeverity {
+    /// Non-fatal best-practice or deprecation warning.
+    Warning
+    /// Structural or semantic configuration error.
+    Error
+}
+
+/// Category of a semantic diagnostic returned by [[validate_fstab]].
+@derive(Copy, Eq, Show)
+pub enum ValidationKind {
+    /// Two or more entries mount onto the same non-swap mountpoint.
+    DuplicateMountPoint
+    /// `passno` is outside `0..=2`, root `/` lacks `passno == 1`, or non-root uses `passno == 1`.
+    InvalidPassNo
+    /// Conflicting mount options on the same entry (e.g., `ro` and `rw`).
+    ConflictingOptions
+    /// Mountpoint is empty, relative (neither `/...` nor `none`/`swap`), or invalid for swap.
+    InvalidMountPoint
+    /// `UUID=` or `PARTUUID=` has an empty or syntactically invalid identifier.
+    InvalidUuidSyntax
+    /// NFS specifier has an empty host or export path not starting with `/`.
+    InvalidNfsSyntax
+    /// CIFS specifier has an empty host or share name.
+    InvalidCifsSyntax
+    /// Tag specifier (`LABEL=`, `PARTLABEL=`, `PATH=`, `ID=`) has an empty value.
+    EmptySpecValue
+    /// `ID=` tag is deprecated by `fstab(5)` / `mount(8)`.
+    DeprecatedTag
+    /// `dump_freq` is outside the standard `0..=1` range.
+    InvalidDumpFreq
+}
+
+/// Diagnostic produced by [[validate_fstab]].
+@derive(Eq, Show)
+pub struct ValidationIssue {
+    pub line: u64
+    pub severity: ValidationSeverity
+    pub kind: ValidationKind
+    pub message: str
+}

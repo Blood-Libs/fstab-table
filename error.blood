@@ -1,0 +1,187 @@
+/// Core byte spans, line-ending styles, error taxonomy (`FstabError`), and
+/// parser configuration (`ParseOptions`) for `fstab_table`.
+///
+/// Every type in this module is `@derive(Copy, Eq, Show)` so streaming parsing
+/// (`FstabLineIter`), option scanning (`MountOptionIter`), and stack-buffer
+/// escaping/unescaping execute with 0 heap allocations (`@budget(max_heap_allocs: 0)`).
+namespace fstab_table
+
+/// Compact byte range `[start, end)` within a source `[u8]` buffer.
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub start: u64
+    pub end: u64
+}
+
+/// Construct a new [[Range]].
+@inline(always)
+pub fn Range.new(start: u64, end: u64) -> Range {
+    Range { start: start, end: end }
+}
+
+/// Construct an empty [[Range]] at `offset`.
+@inline(always)
+pub fn Range.empty(offset: u64) -> Range {
+    Range { start: offset, end: offset }
+}
+
+/// Byte length of the range.
+@inline(always)
+pub fn Range.len(r: Range) -> u64 {
+    if r.end > r.start { r.end - r.start } else { 0u64 }
+}
+
+/// Return `true` when the range is empty.
+@inline(always)
+pub fn Range.is_empty(r: Range) -> bool {
+    r.end <= r.start
+}
+
+/// Borrow the subslice covered by `r` inside `data`.
+@inline(always)
+pub fn Range.slice(r: Range, data: [u8]) -> [u8] from { data } {
+    let n: u64 = data.len()
+    let a: u64 = if r.start <= n { r.start } else { n }
+    let b: u64 = if r.end <= n { r.end } else { n }
+    if b <= a { data[a..a] } else { data[a..b] }
+}
+
+/// Line-ending style detected or emitted by [[FstabWriter]].
+@derive(Copy, Eq, Show)
+pub enum LineEnding {
+    /// Unix LF (`\n`).
+    Lf
+    /// Windows/CRLF (`\r\n`).
+    CrLf
+}
+
+/// Return the raw line-ending string for `e`.
+@inline
+pub fn LineEnding.as_str(e: LineEnding) -> str {
+    match e {
+        .Lf => "\n",
+        .CrLf => "\r\n",
+    }
+}
+
+/// Recoverable errors produced while parsing, unescaping, or serializing `/etc/fstab` data.
+@derive(Copy, Eq, Show)
+pub enum FstabError {
+    /// Entry line is missing field 1 (`fs_spec`).
+    MissingSpec { pub line: u64, pub col: u64 }
+    /// Entry line is missing field 2 (`fs_file` / mountpoint).
+    MissingMountPoint { pub line: u64, pub col: u64 }
+    /// Entry line is missing field 3 (`fs_vfstype`).
+    MissingVfsType { pub line: u64, pub col: u64 }
+    /// Entry line is missing field 4 (`fs_mntops`).
+    MissingMountOptions { pub line: u64, pub col: u64 }
+    /// Mountpoint failed strict path syntax check (not starting with `/` and not `none`/`swap`).
+    InvalidMountPoint { pub line: u64, pub col: u64 }
+    /// Field 5 (`fs_freq`) is not a valid non-negative `u16` decimal integer.
+    InvalidDumpFreq { pub line: u64, pub col: u64 }
+    /// Field 6 (`fs_passno`) is not a valid non-negative `u16` decimal integer.
+    InvalidPassNo { pub line: u64, pub col: u64 }
+    /// Mount option token has an empty option name (e.g. `=val` or empty item).
+    InvalidOption { pub line: u64, pub col: u64 }
+    /// Entry line contains extra fields beyond field 6 when `reject_trailing_fields` is `true`.
+    TrailingFields { pub line: u64, pub col: u64 }
+    /// Invalid UTF-8 byte sequence encountered when UTF-8 validation is enabled.
+    InvalidUtf8 { pub line: u64, pub col: u64 }
+    /// Caller-supplied destination buffer was too small for zero-alloc unescape/escape/write.
+    BufferTooSmall { pub needed: u64, pub capacity: u64 }
+}
+
+/// Return the 1-based source line number associated with `err`, if available.
+@inline
+pub fn FstabError.line_number(err: FstabError) -> Option<u64> {
+    match err {
+        .MissingSpec { line, .. }
+        | .MissingMountPoint { line, .. }
+        | .MissingVfsType { line, .. }
+        | .MissingMountOptions { line, .. }
+        | .InvalidMountPoint { line, .. }
+        | .InvalidDumpFreq { line, .. }
+        | .InvalidPassNo { line, .. }
+        | .InvalidOption { line, .. }
+        | .TrailingFields { line, .. }
+        | .InvalidUtf8 { line, .. } => if line > 0u64 { .Some(line) } else { .None },
+        .BufferTooSmall { .. } => .None,
+    }
+}
+
+/// Return the 1-based source column associated with `err`, if available.
+@inline
+pub fn FstabError.column(err: FstabError) -> Option<u64> {
+    match err {
+        .MissingSpec { col, .. }
+        | .MissingMountPoint { col, .. }
+        | .MissingVfsType { col, .. }
+        | .MissingMountOptions { col, .. }
+        | .InvalidMountPoint { col, .. }
+        | .InvalidDumpFreq { col, .. }
+        | .InvalidPassNo { col, .. }
+        | .InvalidOption { col, .. }
+        | .TrailingFields { col, .. }
+        | .InvalidUtf8 { col, .. } => if col > 0u64 { .Some(col) } else { .None },
+        .BufferTooSmall { .. } => .None,
+    }
+}
+
+/// Configuration flags controlling `/etc/fstab` parsing strictness.
+@derive(Copy, Eq, Show)
+pub struct ParseOptions {
+    /// Allow fields 5 (`fs_freq`) and 6 (`fs_passno`) to be omitted (defaulting to `0`, per `fstab(5)`).
+    pub allow_optional_freq_passno: bool
+    /// Allow field 4 (`fs_mntops`) to be omitted (defaulting to empty, matching `libmount`).
+    pub allow_optional_options: bool
+    /// Require mountpoints to start with `/` or equal `none` / `swap`.
+    pub require_absolute_mountpoint: bool
+    /// Reject unexpected fields past field 6 (`fs_passno`).
+    pub reject_trailing_fields: bool
+    /// Reject mount option items with empty names (e.g., `,rw` or `=1`).
+    pub strict_options: bool
+    /// Validate that parsed slices are valid UTF-8.
+    pub validate_utf8: bool
+}
+
+/// Standard `fstab(5)` defaults: 4, 5, or 6 fields (`freq` & `passno` default to `0`),
+/// UTF-8 validation enabled, extra fields ignored per `getmntent(3)`.
+@inline
+pub fn ParseOptions.default() -> ParseOptions {
+    ParseOptions {
+        allow_optional_freq_passno: true,
+        allow_optional_options: false,
+        require_absolute_mountpoint: false,
+        reject_trailing_fields: false,
+        strict_options: false,
+        validate_utf8: true,
+    }
+}
+
+/// `libmount`-compatible defaults: 3..=6 fields, absolute or `none`/`swap` mountpoints,
+/// strict option names, UTF-8 checked.
+@inline
+pub fn ParseOptions.libmount() -> ParseOptions {
+    ParseOptions {
+        allow_optional_freq_passno: true,
+        allow_optional_options: true,
+        require_absolute_mountpoint: true,
+        reject_trailing_fields: false,
+        strict_options: true,
+        validate_utf8: true,
+    }
+}
+
+/// Strict 6-field mode rejecting omitted optional columns, relative mountpoints,
+/// empty option names, and trailing fields.
+@inline
+pub fn ParseOptions.strict() -> ParseOptions {
+    ParseOptions {
+        allow_optional_freq_passno: false,
+        allow_optional_options: false,
+        require_absolute_mountpoint: true,
+        reject_trailing_fields: true,
+        strict_options: true,
+        validate_utf8: true,
+    }
+}

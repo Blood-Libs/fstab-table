@@ -1,0 +1,434 @@
+/// Owned lossless `/etc/fstab` parser, document mutators, and semantic validator.
+///
+/// - [[parse_fstab]] / [[parse_fstab_with]] / [[parse_fstab_str]]: preserves exact line
+///   order, `#` comments, blank lines, line-ending style, and untouched raw lines for
+///   lossless round-trip editing.
+/// - [[parse_entries]] / [[parse_entry_line]]: entry-only convenience parsers.
+/// - [[add_entry]] / [[upsert_by_mountpoint]] / [[remove_by_mountpoint]]: top-level
+///   document modification functions.
+/// - [[validate_fstab]]: semantic checks for duplicate mountpoints (HashDoS-safe via
+///   `std.BTreeMap`), `passno` (`0..=2` and root `/` conventions), conflicting mount options
+///   (`ro`+`rw`, `auto`+`noauto`, `exec`+`noexec`, `suid`+`nosuid`, `dev`+`nodev`,
+///   `sync`+`async`, `atime`+`noatime`), mountpoint validity, `UUID=`/`PARTUUID=` syntax,
+///   NFS/CIFS syntax, empty tags, deprecated `ID=`, and `dump_freq`.
+namespace fstab_table
+
+/// Convert a zero-copy [[FsEntryView]] into an owned [[FsEntry]].
+pub fn entry_from_view(data: [u8], view: FsEntryView) -> FsEntry fails { FstabError } {
+    let line_start: u64 = view.raw_line.start
+    let spec_str: str = unescape_field_bytes(
+        view.spec_slice(data),
+        view.line,
+        (view.spec.start - line_start) + 1u64,
+    )?
+    let mp_str: str = unescape_field_bytes(
+        view.mountpoint_slice(data),
+        view.line,
+        (view.mountpoint.start - line_start) + 1u64,
+    )?
+    let vfs_str: str = std.bytes.to_str(view.vfs_type_slice(data)) catch {
+        std.Malformed { .. } => fail .InvalidUtf8 {
+            line: view.line,
+            col: (view.vfs_type.start - line_start) + 1u64,
+        },
+    }
+
+    let options: Vec<MountOption> = []
+    let oit: MountOptionIter = view.options_iter()
+    loop {
+        let .Some(ov) = oit.next(data) else { break }
+        let opt_col: u64 = (ov.raw.start - line_start) + 1u64
+        if !ov.has_escape {
+            let k: str = std.bytes.to_str(ov.key_slice(data)) catch {
+                std.Malformed { .. } => fail .InvalidUtf8 { line: view.line, col: opt_col },
+            }
+            if ov.has_value {
+                let v: str = std.bytes.to_str(ov.value_slice(data)) catch {
+                    std.Malformed { .. } => fail .InvalidUtf8 { line: view.line, col: opt_col },
+                }
+                options.push(.KeyValue { key: k, value: v })
+            } else {
+                options.push(.Flag { name: k })
+            }
+        } else {
+            // Unescape raw option token first (handles escaped `=` such as `\075`),
+            // then split on first `=` and strip matching surrounding quotes.
+            let decoded: str = unescape_field_bytes(ov.raw_slice(data), view.line, opt_col)?
+            let dn: u64 = decoded.len()
+            let eq: u64 = std.bytes.find_byte(decoded, 0u64, dn, 0x3Du8)
+            if eq < dn {
+                let k: str = decoded[0u64..eq].clone()
+                let vs: u64 = eq + 1u64
+                let ve: u64 = dn
+                if ve >= vs + 2u64 {
+                    let c0: u8 = decoded.byte(vs)
+                    let c1: u8 = decoded.byte(ve - 1u64)
+                    if (c0 == 0x22u8 && c1 == 0x22u8) || (c0 == 0x27u8 && c1 == 0x27u8) {
+                        vs += 1u64
+                        ve -= 1u64
+                    }
+                }
+                let v: str = decoded[vs..ve].clone()
+                options.push(.KeyValue { key: k, value: v })
+            } else {
+                options.push(.Flag { name: decoded })
+            }
+        }
+    }
+
+    FsEntry {
+        spec: FsSpec.parse(spec_str),
+        mountpoint: mp_str,
+        vfs_type: vfs_str,
+        options: options,
+        dump_freq: view.dump_freq,
+        passno: view.passno,
+        line: view.line,
+    }
+}
+
+/// Detect dominant line ending from raw input (`CrLf` if first `\n` is preceded by `\r`, else `Lf`).
+priv fn detect_line_ending(data: [u8]) -> LineEnding {
+    let n: u64 = data.len()
+    let nl: u64 = std.bytes.find_byte(data, 0u64, n, 0x0Au8)
+    if nl < n && nl > 0u64 && data[nl - 1u64] == 0x0Du8 {
+        .CrLf
+    } else {
+        .Lf
+    }
+}
+
+/// Parse an `/etc/fstab` byte slice with explicit [[ParseOptions]], preserving order,
+/// `#` comments, blank lines, and untouched raw lines for lossless round-trip editing.
+pub fn parse_fstab_with(data: [u8], opts: ParseOptions) -> FstabDoc fails { FstabError } {
+    let n: u64 = data.len()
+    let lines: Vec<FstabLine> = []
+    let it: FstabLineIter = FstabLineIter.with_options(opts)
+    loop {
+        let .Some(ev) = it.next(data)? else { break }
+        match ev {
+            .Blank { raw, line } => {
+                let s: str = std.bytes.to_str(raw.slice(data)) catch {
+                    std.Malformed { .. } => fail .InvalidUtf8 { line: line, col: 1u64 },
+                }
+                lines.push(.Blank { raw: s, line: line })
+            },
+            .Comment { raw, line, .. } => {
+                let s: str = std.bytes.to_str(raw.slice(data)) catch {
+                    std.Malformed { .. } => fail .InvalidUtf8 { line: line, col: 1u64 },
+                }
+                lines.push(.Comment { raw: s, line: line })
+            },
+            .Entry { entry: view } => {
+                let raw_s: str = std.bytes.to_str(view.raw_line_slice(data)) catch {
+                    std.Malformed { .. } => fail .InvalidUtf8 { line: view.line, col: 1u64 },
+                }
+                let owned: FsEntry = entry_from_view(data, view)?
+                lines.push(.Entry { entry: owned, raw: .Some(raw_s) })
+            },
+        }
+    }
+    let trailing_nl: bool = n == 0u64 || data[n - 1u64] == 0x0Au8
+    FstabDoc {
+        lines: lines,
+        line_ending: detect_line_ending(data),
+        trailing_newline: trailing_nl,
+    }
+}
+
+/// Parse an `/etc/fstab` byte slice with standard `fstab(5)` defaults (`ParseOptions.default()`).
+pub fn parse_fstab(data: [u8]) -> FstabDoc fails { FstabError } {
+    parse_fstab_with(data, ParseOptions.default())?
+}
+
+/// Parse an `/etc/fstab` string with standard `fstab(5)` defaults.
+pub fn parse_fstab_str(s: str) -> FstabDoc fails { FstabError } {
+    parse_fstab_with(s, ParseOptions.default())?
+}
+
+/// Parse only the active [[FsEntry]] records from `data`, ignoring comments and blank lines.
+pub fn parse_entries(data: [u8]) -> Vec<FsEntry> fails { FstabError } {
+    let entries: Vec<FsEntry> = []
+    let it: FstabLineIter = FstabLineIter.new()
+    loop {
+        let .Some(view) = it.next_entry(data)? else { break }
+        entries.push(entry_from_view(data, view)?)
+    }
+    entries
+}
+
+/// Parse a single `/etc/fstab` entry line into an [[FsEntry]].
+pub fn parse_entry_line(line: str) -> FsEntry fails { FstabError } {
+    let it: FstabLineIter = FstabLineIter.new()
+    let .Some(view) = it.next_entry(line)? else {
+        fail .MissingSpec { line: 1u64, col: 1u64 }
+    }
+    entry_from_view(line, view)?
+}
+
+/// Top-level helper: append `entry` to `doc`.
+pub fn add_entry(mut doc: FstabDoc, move entry: FsEntry) {
+    doc.add_entry(move entry)
+}
+
+/// Top-level helper: update existing entry matching `entry.mountpoint` in place or append.
+/// Returns `true` if inserted, `false` if updated in place.
+pub fn upsert_by_mountpoint(mut doc: FstabDoc, move entry: FsEntry) -> bool {
+    doc.upsert_by_mountpoint(move entry)
+}
+
+/// Top-level helper: remove all entries matching `mountpoint` while preserving comments/blanks.
+pub fn remove_by_mountpoint(mut doc: FstabDoc, mountpoint: str) -> bool {
+    doc.remove_by_mountpoint(mountpoint)
+}
+
+// ---------------------------------------------------------------------------
+// Semantic Validation (`validate_fstab`)
+// ---------------------------------------------------------------------------
+
+@inline(always)
+priv fn is_hex_digit(b: u8) -> bool {
+    (b >= 0x30u8 && b <= 0x39u8)
+        || (b >= 0x41u8 && b <= 0x46u8)
+        || (b >= 0x61u8 && b <= 0x66u8)
+}
+
+/// Validate UUID / PARTUUID syntax:
+/// accepts standard RFC 4122 36-char UUID (`8-4-4-4-12`), FAT (`4-4`), NTFS (16 hex),
+/// MBR (`8-2`), or ISO/ext hex-dash identifiers (length >= 4, all chars hex or `-`,
+/// no leading/trailing `-` and no consecutive `--`).
+priv fn is_valid_uuid_syntax(val: str) -> bool {
+    let n: u64 = val.len()
+    if n < 4u64 || n > 64u64 {
+        return false
+    }
+    let hex_count: u64 = 0u64
+    let prev_dash: bool = true
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = val.byte(i)
+        if is_hex_digit(b) {
+            hex_count += 1u64
+            prev_dash = false
+        } else if b == 0x2Du8 {
+            if prev_dash || i + 1u64 == n {
+                return false
+            }
+            prev_dash = true
+        } else {
+            return false
+        }
+        i += 1u64
+    }
+    hex_count >= 4u64
+}
+
+/// Check if an entry contains both option `a` and option `b`.
+priv fn check_option_pair(
+    e: FsEntry,
+    a: str,
+    b: str,
+    sev: ValidationSeverity,
+    mut issues: Vec<ValidationIssue>,
+) {
+    if e.has_option(a) && e.has_option(b) {
+        issues.push(ValidationIssue {
+            line: e.line,
+            severity: sev,
+            kind: .ConflictingOptions,
+            message: "conflicting mount options '$a' and '$b'",
+        })
+    }
+}
+
+/// Perform comprehensive semantic validation on `doc` (matching `findmnt --verify` / `fstab(5)`):
+/// - Duplicate non-swap mountpoints (`Error`)
+/// - `passno` outside `0..=2` (`Error`), root `/` with `passno != 1` (`Warning`),
+///   non-root with `passno == 1` (`Warning`)
+/// - `dump_freq > 1` (`Warning`)
+/// - Conflicting mount options (`ro`+`rw` as `Error`; `auto`+`noauto`, `exec`+`noexec`,
+///   `suid`+`nosuid`, `dev`+`nodev`, `sync`+`async`, `atime`+`noatime` as `Warning`)
+/// - Mountpoint syntax (empty/relative non-`none`/`swap` as `Error`; `swap` not using
+///   `none`/`swap` as `Warning`)
+/// - Spec syntax (`UUID=`/`PARTUUID=`, `NFS`, `CIFS`, empty tags, deprecated `ID=`)
+pub fn validate_fstab(doc: FstabDoc) -> Vec<ValidationIssue> {
+    let issues: Vec<ValidationIssue> = []
+    let seen_mounts: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+
+    let i: u64 = 0u64
+    while i < doc.lines.len() {
+        if doc.lines[i] is .Entry { entry: e, .. } {
+            // 1. Mountpoint syntax & duplicate detection
+            let mp: str = e.mountpoint.clone()
+            let is_swap_mp: bool = mp == "none" || mp == "swap"
+            if mp.is_empty() || (!mp.starts_with("/") && !is_swap_mp) {
+                issues.push(ValidationIssue {
+                    line: e.line,
+                    severity: .Error,
+                    kind: .InvalidMountPoint,
+                    message: "mountpoint '$mp' must be an absolute path or 'none'/'swap'",
+                })
+            }
+            if e.is_swap() && !is_swap_mp {
+                issues.push(ValidationIssue {
+                    line: e.line,
+                    severity: .Warning,
+                    kind: .InvalidMountPoint,
+                    message: "swap entry uses mountpoint '$mp' instead of 'none'",
+                })
+            }
+            if !is_swap_mp && !mp.is_empty() {
+                if seen_mounts.get_cloned(mp) is .Some(first_line) {
+                    issues.push(ValidationIssue {
+                        line: e.line,
+                        severity: .Error,
+                        kind: .DuplicateMountPoint,
+                        message: "duplicate mountpoint '$mp' (first seen on line $first_line)",
+                    })
+                } else {
+                    seen_mounts.insert(move mp, e.line)
+                }
+            }
+
+            // 2. fs_passno & fs_freq validation
+            if e.passno > 2u16 {
+                let pv: u16 = e.passno
+                issues.push(ValidationIssue {
+                    line: e.line,
+                    severity: .Error,
+                    kind: .InvalidPassNo,
+                    message: "fs_passno '$pv' is outside valid fstab(5) range 0..=2",
+                })
+            } else if e.is_root() && e.passno != 1u16 && !e.spec.is_pseudo() && !e.is_network() {
+                let pv: u16 = e.passno
+                issues.push(ValidationIssue {
+                    line: e.line,
+                    severity: .Warning,
+                    kind: .InvalidPassNo,
+                    message: "root filesystem '/' typically uses fs_passno 1 (got $pv)",
+                })
+            } else if !e.is_root() && e.passno == 1u16 {
+                issues.push(ValidationIssue {
+                    line: e.line,
+                    severity: .Warning,
+                    kind: .InvalidPassNo,
+                    message: "non-root mountpoint uses fs_passno 1 (reserved for '/')",
+                })
+            }
+
+            if e.dump_freq > 1u16 {
+                let fv: u16 = e.dump_freq
+                issues.push(ValidationIssue {
+                    line: e.line,
+                    severity: .Warning,
+                    kind: .InvalidDumpFreq,
+                    message: "fs_freq '$fv' exceeds conventional dump(8) values 0..=1",
+                })
+            }
+
+            // 3. Conflicting mount options
+            check_option_pair(e, "ro", "rw", .Error, mut issues)
+            check_option_pair(e, "auto", "noauto", .Warning, mut issues)
+            check_option_pair(e, "exec", "noexec", .Warning, mut issues)
+            check_option_pair(e, "suid", "nosuid", .Warning, mut issues)
+            check_option_pair(e, "dev", "nodev", .Warning, mut issues)
+            check_option_pair(e, "sync", "async", .Warning, mut issues)
+            check_option_pair(e, "atime", "noatime", .Warning, mut issues)
+
+            // 4. fs_spec syntax validation
+            match e.spec {
+                .Uuid { value } => {
+                    if !is_valid_uuid_syntax(value) {
+                        issues.push(ValidationIssue {
+                            line: e.line,
+                            severity: .Error,
+                            kind: .InvalidUuidSyntax,
+                            message: "invalid UUID syntax: '$value'",
+                        })
+                    }
+                },
+                .PartUuid { value } => {
+                    if !is_valid_uuid_syntax(value) {
+                        issues.push(ValidationIssue {
+                            line: e.line,
+                            severity: .Error,
+                            kind: .InvalidUuidSyntax,
+                            message: "invalid PARTUUID syntax: '$value'",
+                        })
+                    }
+                },
+                .Label { value } => {
+                    if value.is_empty() {
+                        issues.push(ValidationIssue {
+                            line: e.line,
+                            severity: .Error,
+                            kind: .EmptySpecValue,
+                            message: "empty LABEL= value",
+                        })
+                    }
+                },
+                .PartLabel { value } => {
+                    if value.is_empty() {
+                        issues.push(ValidationIssue {
+                            line: e.line,
+                            severity: .Error,
+                            kind: .EmptySpecValue,
+                            message: "empty PARTLABEL= value",
+                        })
+                    }
+                },
+                .Path { value } => {
+                    if value.is_empty() {
+                        issues.push(ValidationIssue {
+                            line: e.line,
+                            severity: .Error,
+                            kind: .EmptySpecValue,
+                            message: "empty PATH= value",
+                        })
+                    }
+                },
+                .Id { value } => {
+                    if value.is_empty() {
+                        issues.push(ValidationIssue {
+                            line: e.line,
+                            severity: .Error,
+                            kind: .EmptySpecValue,
+                            message: "empty ID= value",
+                        })
+                    } else {
+                        issues.push(ValidationIssue {
+                            line: e.line,
+                            severity: .Warning,
+                            kind: .DeprecatedTag,
+                            message: "ID= tag is deprecated in fstab(5); prefer UUID= or PARTUUID=",
+                        })
+                    }
+                },
+                .Nfs { host, export } => {
+                    if host.is_empty() || !export.starts_with("/") {
+                        issues.push(ValidationIssue {
+                            line: e.line,
+                            severity: .Error,
+                            kind: .InvalidNfsSyntax,
+                            message: "invalid NFS export '$host:$export' (export must start with '/')",
+                        })
+                    }
+                },
+                .Cifs { host, share } => {
+                    if host.is_empty() || share.is_empty() {
+                        issues.push(ValidationIssue {
+                            line: e.line,
+                            severity: .Error,
+                            kind: .InvalidCifsSyntax,
+                            message: "invalid CIFS share '//$host/$share' (host and share required)",
+                        })
+                    }
+                },
+                .Device { .. } | .Pseudo { .. } | .Other { .. } => {},
+            }
+        }
+        i += 1u64
+    }
+
+    issues
+}

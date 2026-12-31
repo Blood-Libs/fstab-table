@@ -1,0 +1,481 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs for `FstabLineIter`,
+/// `MountOptionIter`, `unescape_field_into`, `escape_field_into`, `write_entry_into`,
+/// and `write_fstab_into`, plus `std.Tape` round-trip properties, streaming-vs-owned
+/// differential FNV-1a checks, and arbitrary-byte zero-trap fuzzing.
+namespace fstab_table
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325u64
+const FNV_PRIME: u64 = 0x0100_0000_01b3u64
+
+@inline(always)
+@overflow(wrap)
+priv fn fnv_mix(h: u64, v: u64) -> u64 {
+    (h ^ v) * FNV_PRIME
+}
+
+@inline
+@overflow(wrap)
+priv fn fnv_bytes(h0: u64, bs: [u8]) -> u64 {
+    let h: u64 = h0
+    let i: u64 = 0u64
+    let n: u64 = bs.len()
+    while i < n {
+        h = (h ^ bs[i].to_u64()) * FNV_PRIME
+        i += 1u64
+    }
+    h
+}
+
+// ---------------------------------------------------------------------------
+// 1. `@budget(max_heap_allocs: 0)` Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn zero_alloc_stream_hash(data: [u8]) -> (u64, u64) fails { FstabError } {
+    let it: FstabLineIter = FstabLineIter.new()
+    let scratch: [u8; 512] = [0u8; 512]
+    let h: u64 = FNV_OFFSET
+    let entries: u64 = 0u64
+
+    loop {
+        let .Some(e) = it.next_entry(data)? else { break }
+        entries += 1u64
+
+        if !e.spec_has_escape {
+            let s: [u8] = e.spec_slice(data)
+            h = fnv_mix(h, s.len())
+            h = fnv_bytes(h, s)
+        } else {
+            let n: u64 = unescape_field_into(e.spec_slice(data), mut scratch)?
+            h = fnv_mix(h, n)
+            h = fnv_bytes(h, scratch[0u64..n])
+        }
+
+        if !e.mountpoint_has_escape {
+            let mp: [u8] = e.mountpoint_slice(data)
+            h = fnv_mix(h, mp.len())
+            h = fnv_bytes(h, mp)
+        } else {
+            let n: u64 = unescape_field_into(e.mountpoint_slice(data), mut scratch)?
+            h = fnv_mix(h, n)
+            h = fnv_bytes(h, scratch[0u64..n])
+        }
+
+        let vt: [u8] = e.vfs_type_slice(data)
+        h = fnv_mix(h, vt.len())
+        h = fnv_bytes(h, vt)
+
+        let oit: MountOptionIter = e.options_iter()
+        let oc: u64 = 0u64
+        loop {
+            let .Some(opt) = oit.next(data) else { break }
+            oc += 1u64
+            if !opt.has_escape {
+                let kb: [u8] = opt.key_slice(data)
+                h = fnv_mix(h, kb.len())
+                h = fnv_bytes(h, kb)
+                if opt.has_value {
+                    let vb: [u8] = opt.value_slice(data)
+                    h = fnv_mix(h, 1u64)
+                    h = fnv_mix(h, vb.len())
+                    h = fnv_bytes(h, vb)
+                } else {
+                    h = fnv_mix(h, 0u64)
+                }
+            } else {
+                let dn: u64 = unescape_field_into(opt.raw_slice(data), mut scratch)?
+                let eq: u64 = std.bytes.find_byte(scratch, 0u64, dn, 0x3Du8)
+                if eq < dn {
+                    h = fnv_mix(h, eq)
+                    h = fnv_bytes(h, scratch[0u64..eq])
+                    let vs: u64 = eq + 1u64
+                    let ve: u64 = dn
+                    if ve >= vs + 2u64 {
+                        let c0: u8 = scratch[vs]
+                        let c1: u8 = scratch[ve - 1u64]
+                        if (c0 == 0x22u8 && c1 == 0x22u8) || (c0 == 0x27u8 && c1 == 0x27u8) {
+                            vs += 1u64
+                            ve -= 1u64
+                        }
+                    }
+                    h = fnv_mix(h, 1u64)
+                    h = fnv_mix(h, ve - vs)
+                    h = fnv_bytes(h, scratch[vs..ve])
+                } else {
+                    h = fnv_mix(h, dn)
+                    h = fnv_bytes(h, scratch[0u64..dn])
+                    h = fnv_mix(h, 0u64)
+                }
+            }
+        }
+        h = fnv_mix(h, oc)
+        h = fnv_mix(h, e.dump_freq.to_u64())
+        h = fnv_mix(h, e.passno.to_u64())
+    }
+    h = fnv_mix(h, entries)
+    (h, entries)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_write_parse_entry_roundtrip(
+    spec: [u8],
+    mp: [u8],
+    vfs: [u8],
+    opts: [u8],
+    freq: u16,
+    passno: u16,
+) -> bool fails { FstabError } {
+    let encoded: [u8; 512] = [0u8; 512]
+    let wlen: u64 = write_entry_into(spec, mp, vfs, opts, freq, passno, WriteOptions.canonical(), mut encoded)?
+    let slice: [u8] = encoded[0u64..wlen]
+
+    let it: FstabLineIter = FstabLineIter.new()
+    let .Some(view) = it.next_entry(slice)? else { return false }
+
+    let sbuf: [u8; 256] = [0u8; 256]
+    let mbuf: [u8; 256] = [0u8; 256]
+    let sn: u64 = unescape_field_into(view.spec_slice(slice), mut sbuf)?
+    let mn: u64 = unescape_field_into(view.mountpoint_slice(slice), mut mbuf)?
+    std.bytes.eq(sbuf[0u64..sn], spec)
+        && std.bytes.eq(mbuf[0u64..mn], mp)
+        && std.bytes.eq(view.vfs_type_slice(slice), vfs)
+        && view.dump_freq == freq
+        && view.passno == passno
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_write_doc_into(doc: FstabDoc, opts: WriteOptions, mut dst: [u8]) -> u64 fails { FstabError } {
+    write_fstab_into(doc, opts, mut dst)?
+}
+
+@overflow(wrap)
+priv fn owned_doc_hash(doc: FstabDoc) -> (u64, u64) {
+    let h: u64 = FNV_OFFSET
+    let entries: u64 = 0u64
+    let i: u64 = 0u64
+    while i < doc.lines.len() {
+        if doc.lines[i] is .Entry { entry: e, .. } {
+            entries += 1u64
+            let sp: str = e.spec.to_raw_str()
+            h = fnv_mix(h, sp.len())
+            h = fnv_bytes(h, sp)
+            h = fnv_mix(h, e.mountpoint.len())
+            h = fnv_bytes(h, e.mountpoint)
+            h = fnv_mix(h, e.vfs_type.len())
+            h = fnv_bytes(h, e.vfs_type)
+            let j: u64 = 0u64
+            while j < e.options.len() {
+                match e.options[j] {
+                    .Flag { name } => {
+                        h = fnv_mix(h, name.len())
+                        h = fnv_bytes(h, name)
+                        h = fnv_mix(h, 0u64)
+                    },
+                    .KeyValue { key, value } => {
+                        h = fnv_mix(h, key.len())
+                        h = fnv_bytes(h, key)
+                        h = fnv_mix(h, 1u64)
+                        h = fnv_mix(h, value.len())
+                        h = fnv_bytes(h, value)
+                    },
+                }
+                j += 1u64
+            }
+            h = fnv_mix(h, e.options.len())
+            h = fnv_mix(h, e.dump_freq.to_u64())
+            h = fnv_mix(h, e.passno.to_u64())
+        }
+        i += 1u64
+    }
+    h = fnv_mix(h, entries)
+    (h, entries)
+}
+
+test "budget_zero_alloc_streaming_parser_and_owned_parity" {
+    let sample: str = "# Enterprise cluster fstab\nUUID=378f3c86-b21a-4172-832d-e2b3d4bc7511\t/\text4\trw,noatime,errors=remount-ro\t0\t1\nLABEL=Backup\\040Tier\\134A\t/mnt/backup\\040tier\txfs\trw,inode64,logbufs=8\t0\t2\nPARTUUID=d091fd20-162a-43e1-ad50-0e3ce36ab051 /boot ext4 defaults,nosuid 0 2\n/dev/mapper/vg0-swap none swap sw,pri=100 0 0\nnfs01.example.internal:/exports/prod /mnt/nfs nfs4 rw,hard,rsize=1048576,_netdev\n//smb01.example.internal/share /mnt/smb cifs credentials=/etc/smb/creds,vers=3.1.1,_netdev 0\ntmpfs /tmp tmpfs rw,nosuid,nodev,context=\"system_u:object_r:tmp_t:s0:c1,c2\",size=8G 0 0\n"
+    let (h_stream, n_stream): (u64, u64) = zero_alloc_stream_hash(sample)?
+    assert n_stream == 7u64
+
+    let doc: FstabDoc = parse_fstab_str(sample)?
+    let (h_owned, n_owned): (u64, u64) = owned_doc_hash(doc)
+    assert n_owned == 7u64
+    assert h_stream == h_owned
+}
+
+test "budget_zero_alloc_multi_block_cluster_corpus" {
+    // Synthesize a 120-entry realistic multi-rack fstab corpus and prove 0 heap allocs during streaming
+    let corpus: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16384u64)
+    corpus.push_str("# Synthetic cluster corpus\n\n")
+    let i: u64 = 0u64
+    while i < 120u64 {
+        let mod: u64 = i % 6u64
+        if mod == 0u64 {
+            corpus.push_str("UUID=378f3c86-b21a-4172-832d-e2b3d4bc")
+            corpus.push_u64(1000u64 + i)
+            corpus.push_str("\t/mnt/storage/vol_")
+            corpus.push_u64(i)
+            corpus.push_str("\text4\trw,noatime,errors=remount-ro,commit=30\t0\t2\n")
+        } else if mod == 1u64 {
+            corpus.push_str("LABEL=Pool\\040")
+            corpus.push_u64(i)
+            corpus.push_str("\t/mnt/archive\\040tier/p_")
+            corpus.push_u64(i)
+            corpus.push_str("\txfs\trw,inode64,logbufs=8,noquota\t0\t2\n")
+        } else if mod == 2u64 {
+            corpus.push_str("nfs01.example.internal:/exports/s_")
+            corpus.push_u64(i)
+            corpus.push_str("  /mnt/nfs/s_")
+            corpus.push_u64(i)
+            corpus.push_str("  nfs4  rw,hard,rsize=1048576,_netdev  0  0\r\n")
+        } else if mod == 3u64 {
+            corpus.push_str("//smb01.example.internal/dept_")
+            corpus.push_u64(i)
+            corpus.push_str("\t/mnt/smb/d_")
+            corpus.push_u64(i)
+            corpus.push_str("\tcifs\tcredentials=/etc/smb/c,vers=3.1.1,_netdev\n")
+        } else if mod == 4u64 {
+            corpus.push_str("tmpfs\t/run/job_")
+            corpus.push_u64(i)
+            corpus.push_str("\ttmpfs\trw,nosuid,context=\"u:r:t:s0:c1,c2\",size=2G\t0\t0\n")
+        } else {
+            corpus.push_str("/dev/mapper/vg0-swap_")
+            corpus.push_u64(i)
+            corpus.push_str("\tnone\tswap\tsw,pri=10\t0\t0\n")
+        }
+        i += 1u64
+    }
+
+    let (h_stream, n_stream): (u64, u64) = zero_alloc_stream_hash(corpus.view_of())?
+    assert n_stream == 120u64
+
+    let doc: FstabDoc = parse_fstab(corpus.view_of())?
+    let (h_owned, n_owned): (u64, u64) = owned_doc_hash(doc)
+    assert n_owned == 120u64
+    assert h_stream == h_owned
+}
+
+test "budget_zero_alloc_write_entry_and_write_fstab_into" {
+    assert zero_alloc_write_parse_entry_roundtrip(
+        "LABEL=My Data\\Drive",
+        "/mnt/My Data\tFolder",
+        "ext4",
+        "rw,noatime,commit=30",
+        0u16,
+        2u16,
+    )?
+    assert zero_alloc_write_parse_entry_roundtrip(
+        "nfs01.example.internal:/exports/a b",
+        "/mnt/nfs share",
+        "nfs4",
+        "rw,hard,_netdev",
+        0u16,
+        0u16,
+    )?
+
+    let doc: FstabDoc = parse_fstab_str("# hdr\nUUID=1111-2222 / ext4 rw,noatime 0 1\nLABEL=A\\040B /mnt/a\\040b xfs defaults 0 2\n")?
+    let out: [u8; 512] = [0u8; 512]
+    let n1: u64 = zero_alloc_write_doc_into(doc, WriteOptions.default(), mut out)?
+    let n2: u64 = zero_alloc_write_doc_into(doc, WriteOptions.canonical(), mut out)?
+    assert n1 > 0u64 && n2 > 0u64
+    let reparsed: FstabDoc = parse_fstab(out[0u64..n2])?
+    assert reparsed.entries() == doc.entries()
+}
+
+// ---------------------------------------------------------------------------
+// 2. `std.Tape` Property Tests (Escape Round-Trip, Writer->Parser, Differential)
+// ---------------------------------------------------------------------------
+
+priv fn gen_field_str(mut t: std.Tape, max_tokens: u64) -> str {
+    let tokens: [str; 14] = [
+        "a", "mnt", "vol", "0", "1", " ", "\t", "\n", "\\", "-", "_", "/", ".", "é",
+    ]
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let count: u64 = t.pick(max_tokens) + 1u64
+    let i: u64 = 0u64
+    while i < count {
+        out.push_str(tokens[t.pick(14u64)])
+        i += 1u64
+    }
+    out.into_str_lossy()
+}
+
+test "property_escape_unescape_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..16u64 {
+        let raw: str = gen_field_str(mut t, 12u64)
+        let enc: str = escape_field(raw)
+        // Escaped output must never contain raw space, tab, or newline
+        assert std.bytes.find_byte3(enc, 0u64, enc.len(), 0x20u8, 0x09u8, 0x0Au8) == enc.len()
+        let dec: str = unescape_field(enc)?
+        assert dec == raw
+    }
+}
+
+test "property_writer_parser_entry_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let specs: [str; 8] = [
+        "/dev/sda1",
+        "UUID=378f3c86-b21a-4172-832d-e2b3d4bc7511",
+        "LABEL=My Drive",
+        "PARTUUID=d091fd20-162a-43e1-ad50-0e3ce36ab051",
+        "PARTLABEL=Tier\\One",
+        "nfs01.example.internal:/exports/data",
+        "//smb01.example.internal/share",
+        "tmpfs",
+    ]
+    let mps: [str; 5] = [
+        "/",
+        "/mnt/data",
+        "/mnt/my drive",
+        "/mnt/tab\tpath",
+        "none",
+    ]
+    let vfstypes: [str; 6] = ["ext4", "xfs", "btrfs", "nfs4", "cifs", "tmpfs"]
+    let opt_choices: [str; 6] = [
+        "defaults",
+        "rw",
+        "noatime",
+        "size=4G",
+        "errors=remount-ro",
+        "context=u:r:t:s0:c1,c2",
+    ]
+
+    for _ in 0u64..16u64 {
+        let spec_s: str = specs[t.pick(8u64)]
+        let mp_s: str = mps[t.pick(5u64)]
+        let vfs_s: str = vfstypes[t.pick(6u64)]
+        let n_opts: u64 = t.pick(4u64) + 1u64
+        let opts: Vec<MountOption> = []
+        let i: u64 = 0u64
+        while i < n_opts {
+            let pick: str = opt_choices[t.pick(6u64)]
+            let eq: u64 = std.bytes.find_byte(pick, 0u64, pick.len(), 0x3Du8)
+            if eq < pick.len() {
+                opts.push(MountOption.kv(pick[0u64..eq].clone(), pick[(eq + 1u64)..pick.len()].clone()))
+            } else {
+                opts.push(MountOption.flag(pick))
+            }
+            i += 1u64
+        }
+        let freq: u16 = t.pick(2u64).to_u16()
+        let passno: u16 = t.pick(3u64).to_u16()
+
+        let entry: FsEntry = FsEntry.new(FsSpec.parse(spec_s), mp_s, vfs_s, move opts, freq, passno)
+        let line: str = format_entry(entry)
+        let reparsed: FsEntry = parse_entry_line(line)?
+
+        assert reparsed.spec == entry.spec
+        assert reparsed.mountpoint == entry.mountpoint
+        assert reparsed.vfs_type == entry.vfs_type
+        assert reparsed.options == entry.options
+        assert reparsed.dump_freq == entry.dump_freq
+        assert reparsed.passno == entry.passno
+    }
+}
+
+test "property_streaming_vs_owned_differential_fnv1a" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..12u64 {
+        let doc_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        let lines: u64 = t.pick(10u64) + 1u64
+        let i: u64 = 0u64
+        while i < lines {
+            let kind: u64 = t.pick(5u64)
+            if kind == 0u64 {
+                doc_buf.push_str("# comment line\n")
+            } else if kind == 1u64 {
+                doc_buf.push_str("\n")
+            } else {
+                let sep: str = if t.pick(2u64) == 0u64 { "\t" } else { "   " }
+                let eol: str = if t.pick(2u64) == 0u64 { "\n" } else { "\r\n" }
+                doc_buf.push_str("LABEL=Vol\\040")
+                doc_buf.push_u64(i)
+                doc_buf.push_str(sep)
+                doc_buf.push_str("/mnt/dir\\040")
+                doc_buf.push_u64(i)
+                doc_buf.push_str(sep)
+                doc_buf.push_str("ext4")
+                doc_buf.push_str(sep)
+                doc_buf.push_str("rw,noatime,commit=30")
+                let fmode: u64 = t.pick(3u64)
+                if fmode >= 1u64 {
+                    doc_buf.push_str(sep)
+                    doc_buf.push_u64(t.pick(2u64))
+                }
+                if fmode == 2u64 {
+                    doc_buf.push_str(sep)
+                    doc_buf.push_u64(t.pick(3u64))
+                }
+                doc_buf.push_str(eol)
+            }
+            i += 1u64
+        }
+
+        let (hs, ns): (u64, u64) = zero_alloc_stream_hash(doc_buf.view_of())?
+        let owned: FstabDoc = parse_fstab(doc_buf.view_of())?
+        let (ho, no): (u64, u64) = owned_doc_hash(owned)
+        assert ns == no
+        assert hs == ho
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Zero-Trap Arbitrary-Byte Fuzz Tests
+// ---------------------------------------------------------------------------
+
+test "fuzz_arbitrary_bytes_zero_traps_stream_and_owned" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let interesting: [u8; 16] = [
+        0x20u8, 0x09u8, 0x0Au8, 0x0Du8,
+        0x23u8, 0x5Cu8, 0x2Cu8, 0x3Du8,
+        0x22u8, 0x27u8, 0x2Fu8, 0x3Au8,
+        0x30u8, 0x34u8, 0x80u8, 0xFFu8,
+    ]
+    let completed: u64 = 0u64
+    for _ in 0u64..20u64 {
+        let len: u64 = t.pick(128u64)
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+        let i: u64 = 0u64
+        while i < len {
+            if t.pick(2u64) == 0u64 {
+                buf.push_byte(interesting[t.pick(16u64)])
+            } else {
+                buf.push_byte(t.pick(256u64).to_u8())
+            }
+            i += 1u64
+        }
+        let raw: [u8] = buf.view_of()
+
+        // 1. Streaming `FstabLineIter` (default & strict) must never trap
+        let it1: FstabLineIter = FstabLineIter.new()
+        let _ = try {
+            loop {
+                let .Some(_) = it1.next(raw)? else { break }
+            }
+        }
+
+        let it2: FstabLineIter = FstabLineIter.with_options(ParseOptions.strict())
+        let _ = try {
+            loop {
+                let .Some(_) = it2.next_entry(raw)? else { break }
+            }
+        }
+
+        // 2. Owned `parse_fstab` + `validate_fstab` + `to_fstab` must never trap
+        let _ = try {
+            let doc: FstabDoc = parse_fstab(raw)?
+            let _ = validate_fstab(doc)
+            let _ = to_fstab(doc)
+        }
+
+        // 3. Zero-alloc `unescape_field_into` and `escape_field_into` must never trap
+        let dst: [u8; 512] = [0u8; 512]
+        let unesc_len: u64 = unescape_field_into(raw, mut dst)?
+        assert unesc_len <= len
+        let esc_len: u64 = escape_field_into(raw, mut dst)?
+        assert esc_len <= len * 4u64
+        completed += 1u64
+    }
+    assert completed == 20u64
+}
