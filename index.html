@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>fstab-table | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="fstab-table (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Linux/Unix /etc/fstab (fstab(5)) codec: SIMD scanner, octal escapes, 11 Fs">
+  <link rel="canonical" href="https://blood-libs.github.io/fstab-table/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="fstab-table | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="fstab-table (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Linux/Unix /etc/fstab (fstab(5)) codec: SIMD scanner, octal escapes, 11 Fs">
+  <meta property="og:url" content="https://blood-libs.github.io/fstab-table/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="fstab-table | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="fstab-table (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Linux/Unix /etc/fstab (fstab(5)) codec: SIMD scanner, octal escapes, 11 Fs">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "fstab-table", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Linux/Unix /etc/fstab (fstab(5)) codec: SIMD scanner, octal escapes, 11 FsSpec kinds, lossless editing, validator & FstabWriter", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/fstab-table", "url": "https://blood-libs.github.io/fstab-table/", "license": "https://opensource.org/licenses/MIT", "keywords": ["blood", "blood-lang", "fstab", "linux", "mount", "parser", "sysadmin", "unix", "wasm32", "zero-alloc", "zero-unsafe"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">fstab-table</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="#changelog">Changelog</a><a href="https://github.com/Blood-Libs/fstab-table" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>fstab-table</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Linux/Unix /etc/fstab (fstab(5)) codec: SIMD scanner, octal escapes, 11 FsSpec kinds, lossless editing, validator &amp; FstabWriter</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>MIT</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">36/36 native passed</strong> (0.84s)</span><span>Upstream <strong>mount-fstab 0.1.1</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/fstab-table" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/fstab-table/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/fstab-table@v0.1.0 --name fstab_table</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;fstab_table&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-blood">Blood 6.89x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:14.5%"></div></div><span class="bar-val">0.387 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">2.669 ms</span></div>
+              <p class="bench-note">93 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 4.95x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:20.2%"></div></div><span class="bar-val">0.574 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">2.837 ms</span></div>
+              <p class="bench-note">46 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-50% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:50.3%"></div></div><span class="bar-val">160.8 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">319.6 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>8.7 KiB</strong> vs Rust 18.6 KiB (-53%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-57% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:43.4%"></div></div><span class="bar-val">1816 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">4184 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">307721 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">3669342383810120649</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 4.97x / Rust 5.11x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">0eae317fafce4266065860082c9412d8768db4baa9a3df5c1d56da044a621e40</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p><strong>Blood is 6.89× faster natively</strong> (<code>0.387 ms</code> vs <code>2.669 ms</code>) and <strong>Blood is 4.95× faster in WASM32</strong> (-53% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -50% native ELF, and -57% Peak RSS.</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>Clean-room, sans-I/O, zero-allocation <strong><code>/etc/fstab</code> (<code>fstab(5)</code>)</strong> parser, validator, lossless editor, and canonical writer in pure <strong>Blood <code>v0.0.26</code></strong>, modeled on Linux <code>fstab(5)</code> / <code>getmntent(3)</code> and <a href="https://github.com/cholcombe973/fstab" rel="noopener"><code>cholcombe973/fstab</code></a> (<code>0.4.0</code>).</p>
+<h2 id="doc-capabilities-scope">Capabilities &amp; Scope<a class="heading-anchor" href="#doc-capabilities-scope" aria-label="Link to section">#</a></h2>
+<ul><li><strong>Zero-Alloc SIMD Streaming Parser (<code>stream.blood</code>, <code>@budget(max_heap_allocs: 0)</code>):</strong></li><li><code>FstabLineIter</code> (<code>@derive(Copy)</code>): streams <code>RawFstabLine</code> (<code>Blank</code>, <code>Comment</code>, <code>Entry</code>) or entries directly (<code>next_entry</code>) over <code>[u8]</code> with <strong>0 heap allocations</strong> using SIMD scanners (<code>std.bytes.find_byte</code>, <code>std.bytes.find_byte2</code>, <code>std.bytes.find_byte3</code>, <code>std.bytes.find_stop_nibble</code>).</li><li><code>FsEntryView</code> borrows every field zero-copy from the input slice and reports <code>spec_has_escape</code>, <code>mountpoint_has_escape</code>, and <code>options_has_escape</code> flags so callers skip unescaping completely on plain ASCII fields.</li><li><code>MountOptionIter</code> (<code>@derive(Copy)</code>) iterates comma-separated <code>fs_mntops</code> (<code>Flag</code> and <code>KeyValue</code>) in place, respecting single- and double-quoted values containing commas (e.g., SELinux <code>context=&quot;system_u:object_r:tmp_t:s0:c1,c2&quot;</code>).</li><li>Supports 4-, 5-, and 6-field lines (<code>dump_freq = 0</code>, <code>passno = 0</code> when omitted per <code>fstab(5)</code>), optional 3-field <code>libmount</code> mode, strict 6-field mode, and LF/CRLF endings.</li><li><strong>Zero-Alloc <code>fstab(5)</code> Octal Escaping (<code>escape.blood</code>):</strong></li><li><code>unescape_field_into</code> / <code>escape_field_into</code> (<code>@budget(max_heap_allocs: 0)</code>): fast-path SIMD bulk-copy for unescaped spans; decodes <code>\040</code> (<code>&#x27; &#x27;</code>), <code>\011</code> (<code>&#x27;\t&#x27;</code>), <code>\012</code> (<code>&#x27;\n&#x27;</code>), <code>\134</code> (<code>&#x27;\\&#x27;</code>), <code>\\</code> (<code>&#x27;\\&#x27;</code>), and arbitrary 3-digit octals <code>\NNN</code> (preserving unknown escapes and trailing <code>\</code> per glibc <code>decode_name()</code>); encodes canonically to <code>\040</code>, <code>\011</code>, <code>\012</code>, <code>\134</code>.</li><li><strong>Rich Typed Specifiers &amp; Lossless Owned Editing (<code>types.blood</code>, <code>parser.blood</code>):</strong></li><li><code>FsSpec</code> / <code>FsSpecKind</code>: <code>Device</code> (<code>/dev/...</code>, <code>/dev/mapper/...</code>), <code>Uuid</code> (<code>UUID=</code>), <code>Label</code> (<code>LABEL=</code>), <code>PartUuid</code> (<code>PARTUUID=</code>), <code>PartLabel</code> (<code>PARTLABEL=</code>), <code>Id</code> (<code>ID=</code>), <code>Path</code> (<code>PATH=</code>), <code>Nfs</code> (<code>host:/export</code>, <code>[ipv6]:/export</code>), <code>Cifs</code> (<code>//host/share</code>), <code>Pseudo</code> (<code>tmpfs</code>, <code>proc</code>, <code>sysfs</code>, <code>overlay</code>, <code>devpts</code>, <code>cgroup2</code>, <code>none</code>, ...), <code>Other</code>.</li><li><code>parse_fstab</code> returns an <code>FstabDoc</code> preserving exact line order, <code>#</code> comments, blank lines, line endings, and untouched original lines for <strong>lossless round-trip editing</strong> via <code>add_entry</code>, <code>upsert_by_mountpoint</code>, <code>remove_by_mountpoint</code>, and <code>remove_by_spec</code>.</li><li><strong>Semantic Validator (<code>validate_fstab</code>):</strong></li><li>Detects duplicate non-swap mountpoints (HashDoS-safe via <code>std.BTreeMap</code>), invalid <code>passno</code> (<code>&gt; 2</code>, root <code>/</code> without <code>passno == 1</code>, non-root with <code>passno == 1</code>), <code>dump_freq &gt; 1</code>, conflicting mount options (<code>ro</code>+<code>rw</code>, <code>auto</code>+<code>noauto</code>, <code>exec</code>+<code>noexec</code>, <code>suid</code>+<code>nosuid</code>, <code>dev</code>+<code>nodev</code>, <code>sync</code>+<code>async</code>, <code>atime</code>+<code>noatime</code>), invalid/relative mountpoints, swap mountpoint mismatches, invalid <code>UUID=</code>/<code>PARTUUID=</code>/<code>NFS</code>/<code>CIFS</code> syntax, empty tags, and deprecated <code>ID=</code> tags.</li><li><strong>Canonical, Aligned &amp; Zero-Alloc Writer (<code>writer.blood</code>):</strong></li><li><code>FstabWriter</code>, <code>to_fstab</code>, <code>to_fstab_with</code> (<code>default</code> lossless, <code>canonical</code> normalized, <code>aligned</code> pretty column-padded), <code>format_entry</code>, plus zero-allocation <code>write_entry_into</code> and <code>write_fstab_into</code> (<code>@budget(max_heap_allocs: 0)</code>).</li></ul>
+<h2 id="doc-design-highlights">Design Highlights<a class="heading-anchor" href="#doc-design-highlights" aria-label="Link to section">#</a></h2>
+<ul><li><strong>Pure &amp; freestanding:</strong> <code>caps: []</code>, <code>0 unsafe</code>, <code>0 extern service</code>, <strong>0 external dependencies</strong> (<code>std</code> only) — compiles identically on native LLVM, BIR VM, and freestanding <code>wasm32-unknown-unknown</code> (<code>0</code> host imports).</li><li><strong>Proven zero-allocation hot paths:</strong> <code>FstabLineIter</code>, <code>MountOptionIter</code>, <code>unescape_field_into</code>, <code>escape_field_into</code>, <code>write_entry_into</code>, and <code>write_fstab_into</code> all pass <code>@budget(max_heap_allocs: 0)</code> verification in the Blood BIR VM (including over a full 300.51 KiB / 2,176-entry enterprise cluster <code>/etc/fstab</code> corpus).</li><li><strong>Property-tested &amp; fuzz-hardened:</strong> 36 tests covering all <code>fs_spec</code> formats, all 256 octal values, upstream <code>fstab 0.4.0</code> parity, lossless editing, validation, <code>std.Tape</code> round-trip and streaming-vs-owned differential proofs, and arbitrary-byte zero-trap fuzzing.</li></ul>
+<h2 id="doc-installation">Installation<a class="heading-anchor" href="#doc-installation" aria-label="Link to section">#</a></h2>
+<p>Add <code>fstab_table</code> to your <code>package.blood</code>:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-1"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_tool&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [
+        <span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;fstab_table&quot;</span>, git: <span class="tok-str">&quot;https://github.com/Blood-Libs/fstab-table&quot;</span>, tag: <span class="tok-str">&quot;v0.1.0&quot;</span>, caps: [] }
+    ]
+    caps: []
+}</code></pre></div>
+<h2 id="doc-quick-start">Quick Start<a class="heading-anchor" href="#doc-quick-start" aria-label="Link to section">#</a></h2>
+<h3 id="doc-lossless-parse-edit-validate-serialize">Lossless Parse, Edit, Validate &amp; Serialize<a class="heading-anchor" href="#doc-lossless-parse-edit-validate-serialize" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-2"><span class="tok-kw">let</span> input: <span class="tok-type">str</span> = <span class="tok-str">&quot;# System mounts\nUUID=378f3c86-b21a-4172-832d-e2b3d4bc7511 / ext4 noatime 0 1\n&quot;</span>
+<span class="tok-kw">let</span> doc: fstab_table.FstabDoc = fstab_table.parse_fstab_str(input)?
+
+<span class="tok-kw">let</span> added: <span class="tok-type">bool</span> = fstab_table.upsert_by_mountpoint(<span class="tok-kw">mut</span> doc, fstab_table.FsEntry.new(
+    .Label { value: <span class="tok-str">&quot;Backup Archive&quot;</span> },
+    <span class="tok-str">&quot;/mnt/backup archive&quot;</span>,
+    <span class="tok-str">&quot;xfs&quot;</span>,
+    [fstab_table.MountOption.flag(<span class="tok-str">&quot;rw&quot;</span>), fstab_table.MountOption.flag(<span class="tok-str">&quot;nofail&quot;</span>)],
+    <span class="tok-num">0u16</span>,
+    <span class="tok-num">2u16</span>,
+))
+<span class="tok-kw">assert</span> added
+<span class="tok-kw">assert</span> fstab_table.validate_fstab(doc).is_empty()
+
+<span class="tok-kw">let</span> serialized: <span class="tok-type">str</span> = fstab_table.to_fstab(doc)
+<span class="tok-com">// Preserves original comment + `/` line verbatim and escapes spaces to `\040` on the new line.</span></code></pre></div>
+<h3 id="doc-zero-allocation-streaming-budgetmax-heap-allocs-0">Zero-Allocation Streaming (<code>@budget(max_heap_allocs: 0)</code>)<a class="heading-anchor" href="#doc-zero-allocation-streaming-budgetmax-heap-allocs-0" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-3" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-3"><span class="tok-kw">let</span> it: fstab_table.FstabLineIter = fstab_table.FstabLineIter.new()
+<span class="tok-kw">let</span> scratch: [<span class="tok-type">u8</span>; <span class="tok-num">512</span>] = [<span class="tok-num">0u8</span>; <span class="tok-num">512</span>]
+<span class="tok-kw">loop</span> {
+    <span class="tok-kw">let</span> .Some(entry) = it.next_entry(raw_bytes)? <span class="tok-kw">else</span> { <span class="tok-kw">break</span> }
+    <span class="tok-kw">let</span> mp: [<span class="tok-type">u8</span>] = <span class="tok-kw">if</span> !entry.mountpoint_has_escape {
+        entry.mountpoint_slice(raw_bytes)
+    } <span class="tok-kw">else</span> {
+        <span class="tok-kw">let</span> n: <span class="tok-type">u64</span> = fstab_table.unescape_field_into(entry.mountpoint_slice(raw_bytes), <span class="tok-kw">mut</span> scratch)?
+        scratch[<span class="tok-num">0u64</span>..n]
+    }
+    <span class="tok-kw">let</span> _ = mp
+}</code></pre></div>
+<h2 id="doc-parity-coverage-vs-upstream-fstab-040-fstab5">Parity &amp; Coverage vs Upstream <code>fstab 0.4.0</code> &amp; <code>fstab(5)</code><a class="heading-anchor" href="#doc-parity-coverage-vs-upstream-fstab-040-fstab5" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Capability</th><th>Upstream <code>fstab 0.4.0</code></th><th><code>fstab_table</code> <code>v0.1.0</code></th></tr></thead><tbody><tr><td>In-memory byte/str parsing (sans-I/O)</td><td>Private (<code>fn parse_entries</code>)</td><td>Public (<code>FstabLineIter</code>, <code>parse_fstab</code>, <code>parse_entries</code>)</td></tr><tr><td>Zero-alloc streaming (<code>0</code> heap allocs)</td><td>No (<code>Vec&lt;FsEntry&gt;</code> + <code>String</code>s)</td><td>Yes (<code>@budget(max_heap_allocs: 0)</code>)</td></tr><tr><td><code>fs_spec</code> typed specifiers (<code>UUID=</code>, <code>LABEL=</code>, <code>PARTUUID=</code>, <code>PARTLABEL=</code>, <code>ID=</code>, <code>PATH=</code>, NFS, CIFS, Pseudo)</td><td>Raw <code>String</code></td><td>Full <code>FsSpec</code> enum + zero-alloc <code>FsSpecKind</code></td></tr><tr><td>Octal escapes (<code>\040</code>, <code>\011</code>, <code>\012</code>, <code>\134</code>, <code>\NNN</code>, <code>\\</code>)</td><td>Not decoded</td><td>Full SIMD <code>unescape_field_into</code> / <code>escape_field_into</code></td></tr><tr><td>4- and 5-field lines (<code>freq</code>/<code>passno</code> defaults)</td><td>Skipped (<code>len != 6</code>)</td><td>Supported per <code>fstab(5)</code> (+ optional 3-field <code>libmount</code> mode)</td></tr><tr><td>Quoted comma-bearing mount options (<code>context=&quot;a,b&quot;</code>)</td><td>Naive <code>split(&#x27;,&#x27;)</code></td><td>Quote-aware <code>MountOptionIter</code> &amp; <code>MountOption</code></td></tr><tr><td>Lossless <code>#</code> comment &amp; blank-line preservation on edit</td><td>Dropped on save</td><td>Full lossless <code>FstabDoc</code> + <code>to_fstab</code></td></tr><tr><td>Semantic validation (<code>validate_fstab</code>)</td><td>No</td><td>Yes (duplicates, <code>passno</code>, conflicts, UUID/NFS/CIFS, tags)</td></tr><tr><td>Aligned column &amp; zero-alloc writers</td><td>Space-separated <code>File</code> write</td><td><code>FstabWriter</code>, <code>aligned</code>, <code>canonical</code>, <code>write_entry_into</code>, <code>write_fstab_into</code></td></tr><tr><td>Direct disk I/O (<code>File::open</code> / <code>save_fstab</code>)</td><td>Yes (<code>std::fs</code>)</td><td>Deliberately omitted (<code>caps: []</code>, sans-I/O, WASM32 pure)</td></tr></tbody></table></div>
+<h2 id="doc-known-limitations">Known Limitations<a class="heading-anchor" href="#doc-known-limitations" aria-label="Link to section">#</a></h2>
+<ul><li><code>fstab_table</code> is intentionally <strong>sans-I/O</strong> (<code>caps: []</code>); reading/writing <code>/etc/fstab</code> on disk (including atomic temp-file + <code>fsync</code> + <code>rename</code>) is left to the caller&#x27;s host layer.</li><li>Non-UTF-8 raw OS paths are rejected when <code>ParseOptions.validate_utf8 == true</code> (set <code>validate_utf8: false</code> on <code>FstabLineIter</code> to stream arbitrary raw byte slices).</li></ul>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>mount-fstab</code> 0.1.1 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>3669342383810120649</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 237 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> 234-fstab-table Benchmark Workload (Enterprise Linux <code>/etc/fstab</code> Streaming Codec)</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">0.387 ms/call</td><td class="num">2.669 ms/call</td><td><strong>Blood 6.89× faster</strong></td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">1816 KiB</td><td class="num">4184 KiB</td><td>-57%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">160.8 KiB</td><td class="num">319.6 KiB</td><td>-50%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">2.3s</td><td class="num">5.7s</td><td>2.5× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">0.574 ms/call</td><td class="num">2.837 ms/call</td><td><strong>Blood 4.95× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">26.0 KiB / <strong>9.3 KiB</strong></td><td class="num">51.5 KiB / 20.0 KiB</td><td>-53% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">20.0 KiB / <strong>8.7 KiB</strong></td><td class="num">39.9 KiB / 18.6 KiB</td><td>-53% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=36 executed=36 passed=36 failed=0 skipped=0 refused=0</code> (0.84s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> <strong>Blood is 6.89× faster natively</strong> (<code>0.387 ms</code> vs <code>2.669 ms</code>) and <strong>Blood is 4.95× faster in WASM32</strong> (-53% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -50% native ELF, and -57% Peak RSS.</p></blockquote>
+<h2 id="doc-credits-license">Credits &amp; License<a class="heading-anchor" href="#doc-credits-license" aria-label="Link to section">#</a></h2>
+<ul><li>Licensed under the <strong>MIT License</strong> (see <a href="https://github.com/Blood-Libs/fstab-table/blob/main/LICENSE" rel="noopener"><code>LICENSE</code></a>).</li><li>Upstream attribution and specification notes are documented in <a href="https://github.com/Blood-Libs/fstab-table/blob/main/NOTICE.md" rel="noopener"><code>NOTICE.md</code></a>.</li></ul></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">10 Blood files, 4,014 LOC, 25 public functions, and 20 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 9 of 9 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="error.blood  pub struct range pub enum lineending pub enum fstaberror pub struct parseoptions"><summary><span class="mod-file">error.blood</span><span class="mod-meta mod-hide-sm">187 LOC</span><span class="mod-meta mod-hide-sm">4 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Range</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> LineEnding</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> FstabError</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ParseOptions</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/fstab-table/blob/main/error.blood" rel="noopener">View error.blood on GitHub</a></p></div></details><details class="module-row" data-search="escape.blood pub fn has_fstab_escape(src: [u8]) -&gt; bool pub fn needs_fstab_escape(src: [u8]) -&gt; bool pub fn unescape_field_into(src: [u8], mut dst: [u8]) -&gt; u64 fails pub fn escape_field_into(src: [u8], mut dst: [u8]) -&gt; u64 fails pub fn unescape_field_bytes(src: [u8], line: u64, col: u64) -&gt; str fails pub fn unescape_field(s: str) -&gt; str fails pub fn push_escaped_field(mut out: std.bytes.bytes, src: [u8]) pub fn escape_field(s: str) -&gt; str "><summary><span class="mod-file">escape.blood</span><span class="mod-meta mod-hide-sm">292 LOC</span><span class="mod-meta mod-hide-sm">0 types</span><span class="mod-meta">8 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> has_fstab_escape(src: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> needs_fstab_escape(src: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> unescape_field_into(src: [<span class="tok-type">u8</span>], <span class="tok-kw">mut</span> dst: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> escape_field_into(src: [<span class="tok-type">u8</span>], <span class="tok-kw">mut</span> dst: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> unescape_field_bytes(src: [<span class="tok-type">u8</span>], line: <span class="tok-type">u64</span>, col: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">str</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> unescape_field(s: <span class="tok-type">str</span>) -&gt; <span class="tok-type">str</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> push_escaped_field(<span class="tok-kw">mut</span> out: std.bytes.<span class="tok-type">Bytes</span>, src: [<span class="tok-type">u8</span>])</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> escape_field(s: <span class="tok-type">str</span>) -&gt; <span class="tok-type">str</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/fstab-table/blob/main/escape.blood" rel="noopener">View escape.blood on GitHub</a></p></div></details><details class="module-row" data-search="parser.blood pub fn entry_from_view(data: [u8], view: fsentryview) -&gt; fsentry fails pub fn parse_fstab_with(data: [u8], opts: parseoptions) -&gt; fstabdoc fails pub fn parse_fstab(data: [u8]) -&gt; fstabdoc fails pub fn parse_fstab_str(s: str) -&gt; fstabdoc fails pub fn parse_entries(data: [u8]) -&gt; vec&lt;fsentry&gt; fails pub fn parse_entry_line(line: str) -&gt; fsentry fails pub fn add_entry(mut doc: fstabdoc, move entry: fsentry) pub fn upsert_by_mountpoint(mut doc: fstabdoc, move entry: fsentry) -&gt; bool pub fn remove_by_mountpoint(mut doc: fstabdoc, mountpoint: str) -&gt; bool pub fn validate_fstab(doc: fstabdoc) -&gt; vec&lt;validationissue&gt; "><summary><span class="mod-file">parser.blood</span><span class="mod-meta mod-hide-sm">434 LOC</span><span class="mod-meta mod-hide-sm">0 types</span><span class="mod-meta">10 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> entry_from_view(data: [<span class="tok-type">u8</span>], view: FsEntryView) -&gt; FsEntry <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_fstab_with(data: [<span class="tok-type">u8</span>], opts: ParseOptions) -&gt; FstabDoc <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_fstab(data: [<span class="tok-type">u8</span>]) -&gt; FstabDoc <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_fstab_str(s: <span class="tok-type">str</span>) -&gt; FstabDoc <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_entries(data: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;FsEntry&gt; <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_entry_line(line: <span class="tok-type">str</span>) -&gt; FsEntry <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> add_entry(<span class="tok-kw">mut</span> doc: FstabDoc, move entry: FsEntry)</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> upsert_by_mountpoint(<span class="tok-kw">mut</span> doc: FstabDoc, move entry: FsEntry) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> remove_by_mountpoint(<span class="tok-kw">mut</span> doc: FstabDoc, mountpoint: <span class="tok-type">str</span>) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> validate_fstab(doc: FstabDoc) -&gt; <span class="tok-type">Vec</span>&lt;ValidationIssue&gt;</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/fstab-table/blob/main/parser.blood" rel="noopener">View parser.blood on GitHub</a></p></div></details><details class="module-row" data-search="stream.blood  pub struct mountoptionview pub struct mountoptioniter pub struct fsentryview pub enum rawfstabline pub struct fstablineiter"><summary><span class="mod-file">stream.blood</span><span class="mod-meta mod-hide-sm">599 LOC</span><span class="mod-meta mod-hide-sm">5 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> MountOptionView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> MountOptionIter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FsEntryView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> RawFstabLine</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FstabLineIter</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/fstab-table/blob/main/stream.blood" rel="noopener">View stream.blood on GitHub</a></p></div></details><details class="module-row" data-search="types.blood pub fn is_pseudo_fs_keyword(raw: [u8]) -&gt; bool pub fn classify_spec_bytes(raw: [u8]) -&gt; fsspeckind pub enum fsspeckind pub enum fsspec pub enum mountoption pub struct fsentry pub enum fstabline pub struct fstabdoc pub enum validationseverity pub enum validationkind pub struct validationissue"><summary><span class="mod-file">types.blood</span><span class="mod-meta mod-hide-sm">801 LOC</span><span class="mod-meta mod-hide-sm">9 types</span><span class="mod-meta">2 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> FsSpecKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> FsSpec</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> MountOption</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FsEntry</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> FstabLine</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FstabDoc</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> ValidationSeverity</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> ValidationKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ValidationIssue</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> is_pseudo_fs_keyword(raw: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> classify_spec_bytes(raw: [<span class="tok-type">u8</span>]) -&gt; FsSpecKind</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/fstab-table/blob/main/types.blood" rel="noopener">View types.blood on GitHub</a></p></div></details><details class="module-row" data-search="writer.blood pub fn format_entry(entry: fsentry) -&gt; str pub fn to_fstab(doc: fstabdoc) -&gt; str pub fn to_fstab_with(doc: fstabdoc, opts: writeoptions) -&gt; str pub fn write_entry_into( spec: [u8], mountpoint: [u8], vfs_type: [u8], options: [u8], dump_freq: u16, passno: u16, opts: writeoptions, mut dst: [u8], ) -&gt; u64 fails pub fn write_fstab_into(doc: fstabdoc, opts: writeoptions, mut dst: [u8]) -&gt; u64 fails pub struct writeoptions pub struct fstabwriter"><summary><span class="mod-file">writer.blood</span><span class="mod-meta mod-hide-sm">492 LOC</span><span class="mod-meta mod-hide-sm">2 types</span><span class="mod-meta">5 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> WriteOptions</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FstabWriter</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> format_entry(entry: FsEntry) -&gt; <span class="tok-type">str</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> to_fstab(doc: FstabDoc) -&gt; <span class="tok-type">str</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> to_fstab_with(doc: FstabDoc, opts: WriteOptions) -&gt; <span class="tok-type">str</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> write_entry_into( spec: [<span class="tok-type">u8</span>], mountpoint: [<span class="tok-type">u8</span>], vfs_type: [<span class="tok-type">u8</span>], options: [<span class="tok-type">u8</span>], dump_freq: <span class="tok-type">u16</span>, passno: <span class="tok-type">u16</span>, opts: WriteOptions, <span class="tok-kw">mut</span> dst: [<span class="tok-type">u8</span>], ) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> write_fstab_into(doc: FstabDoc, opts: WriteOptions, <span class="tok-kw">mut</span> dst: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/fstab-table/blob/main/writer.blood" rel="noopener">View writer.blood on GitHub</a></p></div></details><details class="module-row" data-search="parser_writer_tests.blood test suite"><summary><span class="mod-file">parser_writer_tests.blood</span><span class="mod-meta mod-hide-sm">387 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/fstab-table/blob/main/parser_writer_tests.blood" rel="noopener">View parser_writer_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="property_tests.blood test suite"><summary><span class="mod-file">property_tests.blood</span><span class="mod-meta mod-hide-sm">481 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/fstab-table/blob/main/property_tests.blood" rel="noopener">View property_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="stream_tests.blood test suite"><summary><span class="mod-file">stream_tests.blood</span><span class="mod-meta mod-hide-sm">341 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/fstab-table/blob/main/stream_tests.blood" rel="noopener">View stream_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+        <section class="section" id="changelog">
+          <h2>Changelog</h2>
+          <div class="prose"><p>All notable changes to <code>fstab_table</code> (<code>Blood-Libs/fstab-table</code>) are documented here.</p>
+<h2 id="chg-010---2026-12-31">[0.1.0] - 2026-12-31<a class="heading-anchor" href="#chg-010---2026-12-31" aria-label="Link to section">#</a></h2>
+<h3 id="chg-added">Added<a class="heading-anchor" href="#chg-added" aria-label="Link to section">#</a></h3>
+<ul><li><strong>Error Taxonomy &amp; Options (<code>error.blood</code>):</strong> <code>@derive(Copy)</code> <code>Range</code>, <code>LineEnding</code> (<code>Lf</code>, <code>CrLf</code>), <code>FstabError</code> with 1-based line and column diagnostics, and <code>ParseOptions</code> (<code>default</code>, <code>libmount</code>, <code>strict</code>).</li><li><strong>Octal Escaping (<code>escape.blood</code>):</strong> SIMD-accelerated zero-allocation <code>has_fstab_escape</code>, <code>needs_fstab_escape</code>, <code>unescape_field_into</code>, <code>escape_field_into</code>, plus owned <code>unescape_field</code> and <code>escape_field</code> supporting <code>\040</code>, <code>\011</code>, <code>\012</code>, <code>\134</code>, <code>\\</code>, and generic <code>\NNN</code>.</li><li><strong>Typed Domain Model (<code>types.blood</code>):</strong> <code>FsSpecKind</code> + zero-alloc <code>classify_spec_bytes</code>, <code>FsSpec</code> (<code>Device</code>, <code>Uuid</code>, <code>Label</code>, <code>PartUuid</code>, <code>PartLabel</code>, <code>Id</code>, <code>Path</code>, <code>Nfs</code>, <code>Cifs</code>, <code>Pseudo</code>, <code>Other</code>), <code>MountOption</code> (<code>Flag</code>, <code>KeyValue</code>), <code>FsEntry</code>, <code>FstabLine</code> (<code>Blank</code>, <code>Comment</code>, <code>Entry</code>), <code>FstabDoc</code> with lossless <code>add_entry</code>, <code>upsert_by_mountpoint</code>, <code>remove_by_mountpoint</code>, and <code>remove_by_spec</code>, plus <code>ValidationSeverity</code>, <code>ValidationKind</code>, and <code>ValidationIssue</code>.</li><li><strong>Zero-Allocation Streaming Parser (<code>stream.blood</code>):</strong> <code>@derive(Copy)</code> <code>FstabLineIter</code> and <code>MountOptionIter</code>, plus <code>FsEntryView</code> and <code>MountOptionView</code> proven at <code>@budget(max_heap_allocs: 0)</code> with SIMD <code>find_byte</code>/<code>find_byte2</code>/<code>find_byte3</code>/ <code>find_stop_nibble</code> scanning and quote-aware mount option parsing.</li><li><strong>Owned Parser &amp; Semantic Validator (<code>parser.blood</code>):</strong> <code>parse_fstab</code>, <code>parse_fstab_with</code>, <code>parse_fstab_str</code>, <code>parse_entries</code>, <code>parse_entry_line</code>, top-level document mutators, and <code>validate_fstab</code> (duplicate mountpoints via <code>std.BTreeMap</code>, <code>passno</code> rules, conflicting mount options, mountpoint syntax, UUID/PARTUUID/NFS/CIFS syntax, empty tags, deprecated <code>ID=</code>, and <code>dump_freq</code>).</li><li><strong>Canonical, Aligned &amp; Zero-Alloc Writer (<code>writer.blood</code>):</strong> <code>WriteOptions</code> (<code>default</code>, <code>canonical</code>, <code>aligned</code>), <code>FstabWriter</code>, <code>to_fstab</code>, <code>to_fstab_with</code>, <code>format_entry</code>, and <code>@budget(max_heap_allocs: 0)</code> <code>write_entry_into</code> / <code>write_fstab_into</code>.</li><li><strong>Verification Suite:</strong> 36 tests across <code>stream_tests.blood</code>, <code>parser_writer_tests.blood</code>, and <code>property_tests.blood</code> covering all <code>fs_spec</code> formats, all 256 octal codes, upstream <code>fstab 0.4.0</code> parity, lossless editing, validation, <code>@budget(max_heap_allocs: 0)</code> proofs, <code>std.Tape</code> properties, and arbitrary-byte zero-trap fuzzing.</li></ul></div>
+        </section>
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Systems, Binaries &amp; Infra. Topics: blood, blood-lang, fstab, linux, mount, parser, sysadmin, unix, wasm32, zero-alloc.</p>
+        <div class="related-grid"><a class="pkg-card" href="../ar-cpio-archive/"><div class="pkg-card-top"><span class="pkg-name">ar-cpio-archive</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Unix ar (Common/.deb, GNU SVR4 //, BSD #1/&lt;len&gt;, symbol tables) &amp; Linux initramfs cpio (SVR4 Newc 070701, CRC 070702, ODC 070707) codecs</p></a><a class="pkg-card" href="../rpm-package/"><div class="pkg-card-top"><span class="pkg-name">rpm-package</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Linux RPM v3/v4 binary package codec: 96B Lead, Signature/Immutable headers, file/dep/changelog iterators, rpmvercmp EVR/NEVRA &amp; RpmWriter</p></a><a class="pkg-card" href="../netlink-wire/"><div class="pkg-card-top"><span class="pkg-name">netlink-wire</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Linux Kernel RFC 3549 Netlink &amp; NLA codec: multi-message framing, ExtAck, nested NLAs, Generic/rtnetlink headers &amp; SliceNetlinkWriter</p></a><a class="pkg-card" href="../ext4-image/"><div class="pkg-card-top"><span class="pkg-name">ext4-image</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Linux ext4 filesystem image codec: superblock, 64-bit BGDs/inodes, extent trees (depth 0-5), sparse/unwritten extents, CRC32C METADATA_CSUM &amp; Ext4ImageBuilder</p></a><a class="pkg-card" href="../squashfs/"><div class="pkg-card-top"><span class="pkg-name">squashfs</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Linux SquashFS v4.0 filesystem image codec: all 14 inode types, Gzip/Zlib &amp; zero-alloc uncompressed views, fragments, sparse holes &amp; SquashfsWriter</p></a><a class="pkg-card" href="../shell-words/"><div class="pkg-card-top"><span class="pkg-name">shell-words</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc POSIX shell &amp; Windows CommandLineToArgvW word splitting, quoting &amp; ANSI-C escaping with 1:1 shell-words and shlex parity</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../har-archive/"><span class="pager-dir">Previous package</span><span class="pager-name">har-archive</span></a><a class="next" href="../codeowners/"><span class="pager-dir">Next package</span><span class="pager-name">codeowners</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: MIT.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>

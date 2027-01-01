@@ -1,0 +1,27 @@
+# fstab-table (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Linux/Unix /etc/fstab (fstab(5)) codec: SIMD scanner, octal escapes, 11 FsSpec kinds, lossless editing, validator & FstabWriter
+
+- Version: v0.1.0
+- Package name: fstab_table
+- Install: `blood pkg add github:Blood-Libs/fstab-table@v0.1.0 --name fstab_table`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Systems, Binaries & Infra
+- Repository: https://github.com/Blood-Libs/fstab-table
+- Docs: https://blood-libs.github.io/fstab-table/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.387 ms vs Rust 2.669 ms (6.89x Rust/Blood)
+- WASM32: Blood 0.574 ms vs Rust 2.837 ms
+- Native ELF: Blood 160.8 KiB vs Rust 319.6 KiB (-50%)
+- Peak RSS: Blood 1816 KiB vs Rust 4184 KiB (-57%)
+
+## Modules (6 source files, 4014 LOC, 25 pub fn)
+- `error.blood` (187 LOC, 0 pub fn, 4 pub types)
+- `escape.blood` (292 LOC, 8 pub fn, 0 pub types)
+- `parser.blood` (434 LOC, 10 pub fn, 0 pub types)
+- `stream.blood` (599 LOC, 0 pub fn, 5 pub types)
+- `types.blood` (801 LOC, 2 pub fn, 9 pub types)
+- `writer.blood` (492 LOC, 5 pub fn, 2 pub types)
